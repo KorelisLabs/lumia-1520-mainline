@@ -128,6 +128,46 @@ def main():
     fd, err, log = prog_load(1, prog)
     report("bpf-to-bpf call (subprogram)", fd, err, jited if fd >= 0 else log)
 
+    print("execution (BPF_PROG_TEST_RUN, socket filter on a 64-byte zero packet):")
+    m64 = (1 << 64) - 1
+    a, b = 0x12345678, 0x09ABCDEF
+    r0 = ((a * b) & m64) >> 7
+    r0 ^= b
+    r0 = (r0 + ((r0 << 33) & m64)) & m64
+    want = (r0 & 0xFFFFFFFF) // 7
+    arith = [
+        ins(0xB7, 0, 0, 0, a), ins(0xB7, 1, 0, 0, b),
+        ins(0x2F, 0, 1),            # r0 *= r1        (64-bit multiply)
+        ins(0x77, 0, 0, 0, 7),      # r0 >>= 7
+        ins(0xAF, 0, 1),            # r0 ^= r1
+        ins(0xBF, 2, 0),            # r2 = r0
+        ins(0x67, 2, 0, 0, 33),     # r2 <<= 33       (crosses the 32-bit register pair)
+        ins(0x0F, 0, 2),            # r0 += r2        (64-bit add with carry)
+        ins(0x34, 0, 0, 0, 7),      # w0 /= 7         (32-bit divide)
+        EXIT,
+    ]
+    sub42 = [ins(0x85, 0, 1, 0, 1), EXIT, ins(0xB7, 0, 0, 0, 42), EXIT]
+    for name, insns, expect in (("64-bit arithmetic", arith, want), ("bpf-to-bpf call returning 42", sub42, 42)):
+        fd, err, log = prog_load(1, insns)
+        if fd < 0:
+            print("  %-34s load FAIL %s %s" % (name, errno.errorcode.get(err, err), log))
+            continue
+        pkt = ctypes.create_string_buffer(64)
+        t = bytearray(48)
+        struct.pack_into("<IIII", t, 0, fd, 0, len(pkt), 0)
+        struct.pack_into("<Q", t, 16, ctypes.addressof(pkt))
+        struct.pack_into("<I", t, 32, 200000)
+        tb = ctypes.create_string_buffer(bytes(t), len(t))
+        r = libc.syscall(ctypes.c_long(NR), ctypes.c_int(10), tb, ctypes.c_uint(len(t)))
+        if r < 0:
+            print("  %-34s run FAIL %s" % (name, errno.errorcode.get(ctypes.get_errno(), ctypes.get_errno())))
+        else:
+            retval, = struct.unpack_from("<I", tb.raw, 4)
+            dur, = struct.unpack_from("<I", tb.raw, 36)
+            print("  %-34s %s retval %#x (expected %#x), %d ns/run avg over 200000, %s"
+                  % (name, "ok  " if retval == expect else "WRONG", retval, expect, dur, jited(fd)))
+        os.close(fd)
+
 
 if __name__ == "__main__":
     main()

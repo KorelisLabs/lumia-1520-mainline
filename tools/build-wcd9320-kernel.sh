@@ -228,7 +228,15 @@ extract_module() {	# extract_module <apk> <destdir> -> echoes the codec module's
 	_w="$1_x"
 	rm -rf "$_w"; mkdir -p "$_w"
 	( cd "$_w" && tar -xzf "$2" 2>/dev/null )
-	_d="$_w/usr/lib/modules/$KVER/kernel/drivers/slimbus"
+	#
+	# The module directory is the kernel release, which is KVER plus any
+	# CONFIG_LOCALVERSION (r211 on: 6.16.12-regenx), so take it from the
+	# package rather than assuming KVER. Exactly one must exist.
+	#
+	set -- "$_w"/usr/lib/modules/*/kernel
+	[ "$#" = 1 ] && [ -d "$1" ] || return 1
+	_root="$1"
+	_d="$_root/drivers/slimbus"
 	#
 	# Decompress EVERY wcd9320* module, not only the codec: the machine
 	# driver is a separate module and the staging step needs it too.
@@ -245,7 +253,6 @@ extract_module() {	# extract_module <apk> <destdir> -> echoes the codec module's
 	# so they are addressed relative to the module root. Writes land on disk
 	# and survive this function running in a command substitution.
 	#
-	_root="$_w/usr/lib/modules/$KVER/kernel"
 	printf '%s\n' "$EXTRA_MODULES" | while IFS= read -r _rel; do
 		[ -n "$_rel" ] || continue
 		[ -e "$_root/$_rel.zst" ] || continue
@@ -307,6 +314,11 @@ cleanup() {
 }
 trap cleanup EXIT
 KO=$(extract_module "$WORK/m" "$APK") || die "no wcd9320.ko in the package"
+# The kernel release the package was built as (its module directory name).
+KREL=${KO%/kernel/drivers/slimbus/wcd9320.ko}
+KREL=${KREL##*/}
+[ -n "$KREL" ] || die "could not read the kernel release from $KO"
+echo "kernel release: $KREL"
 
 GOT=$(strings "$KO" | sed -n 's/^version=//p' | head -n1)
 [ "$GOT" = "$VERSION" ] || die "module reports '$GOT', wanted '$VERSION'"
@@ -404,6 +416,7 @@ if [ "$VERIFY_ONLY" = "0" ]; then
 		echo "size=$(stat -c%s "$MODULE_DIR/wcd9320.ko")"
 		echo "pkgrel=$PKGREL"
 		echo "kernel=$KVER"
+		echo "release=$KREL"
 		echo "built=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 	} > "$MANIFEST" || die "could not write $MANIFEST"
 	echo "manifest  : $MANIFEST"

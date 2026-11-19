@@ -72,6 +72,41 @@ The phone's rootfs still carries kernel package **r4** (and device package r4). 
 - BTF;
 - `CRYPTO_DEV_QCE` (the hardware crypto engine may be TrustZone-owned on WP).
 
+## BPF JIT test (2026-11-19, r210)
+
+Method: `net.core.bpf_jit_enable` set to 1, `regenx-bpf-probe.py` re-run (once fully, then 20 more times), then set back to 0. There were no kernel errors before or after.
+
+- **Compiled:** every program type above JIT-compiles to ARM code (52 bytes for `r0 = 0; exit`). So does the pid_tgid + ring-buffer tracepoint program (252 bytes). All 20 repeats were identical.
+- **Not compiled: BPF-to-BPF calls.** They stay in the interpreter. The arm32 JIT has no subprogram support, and with `BPF_JIT_ALWAYS_ON` off the kernel silently falls back. Do **not** set `BPF_JIT_ALWAYS_ON`, or such programs stop loading. RegenX's BPF code should inline its helpers (`__always_inline`) so that it compiles.
+- **Execution** (`BPF_PROG_TEST_RUN`, 200000 runs):
+
+  | Program | Result | Interpreter | JIT |
+  |---|---|---|---|
+  | 64-bit multiply, shift, xor, a carry across the 32-bit register pair, then a 32-bit divide | correct both ways (`0x934780a`) | 527 ns/run | 228 ns/run |
+  | subprogram returning 42 | correct | 388 ns/run | 408 ns/run (still interpreted) |
+
+  The run times include `test_run`'s per-run overhead.
+
+Conclusion: turn the JIT on at boot (a sysctl in RegenX's setup), and keep BPF programs free of subprograms.
+
+## r211 "regenx-base": staged
+
+All options in the proposal above are now in all three config copies (sha256 `10bf5e7d87acf0b2`). `AUDITSYSCALL` follows from `AUDIT` (`def_bool`). pkgrel 210 -> 211, and all 15 checksums match.
+
+**The module ABI changes, so r211 gets its own release.** `AUDIT` and the LSM options change core structures such as `task_struct`. With `modversions`, every module on the phone would then refuse to load, including the modem, audio, touch and the USB gadget (`libcomposite`, `usb_f_ncm`), which would cut SSH off. So r211 sets `CONFIG_LOCALVERSION="-regenx"`:
+- `uname -r` becomes `6.16.12-regenx`, and its modules live in their own `/lib/modules/6.16.12-regenx`;
+- this is installed **whole** from the r211 package; the existing `6.16.12` tree is not touched;
+- booting r210 again is a full rollback.
+
+`build-wcd9320-kernel.sh` now takes the module directory (`KREL`) from the package instead of assuming `KVER`, and adds `release=` to the artefact manifest. It was checked against the r210 package.
+
+**Not resolved before the build.** There is no clang/flex/bison tree here for `olddefconfig`. Kconfig resolves at build time (it takes defaults for new sub-options, as earlier builds show). After the build, the configuration embedded in the kernel is checked option by option against this list, before any boot.
+
+**Test-boot risks to watch:**
+- `FORTIFY_SOURCE` can fail the build, or panic at runtime, on an overflowing `mem*`/`str*` in our patched drivers;
+- `HARDENED_USERCOPY` can BUG on a copy to or from a slab object without a usercopy whitelist;
+- Yama's default `ptrace_scope=1` blocks `strace -p` and `gdb -p` on non-children (use sudo).
+
 **Runtime, no rebuild:**
 - `net.core.bpf_jit_enable=1`, then re-run the BPF probe; every program should report "jited". This needs a go, because it changes a kernel setting;
 - `kernel.kptr_restrict=1`;
