@@ -193,7 +193,22 @@ For storage encryption on this SoC, Adiantum is about twice as fast as AES-XTS, 
 - The duplicate ramoops node fails with -22. The ramoops capture path is still unproven.
 - The phone's clock was at Sep 12, because nothing has synced the time.
 
-**Still to do on r212:**
-- the dm-verity tamper test;
-- `msm8974-smp-check.sh --suspend`;
-- the modem and audio regression checks.
+### r212 remaining checks (same boot)
+
+All of these ran on the same boot, at uptime 85 to 90 min.
+
+- **SMP with suspend (`msm8974-smp-check.sh --suspend`): PASS.** Speedup 4.2x, with every CPU doing work. One s2idle cycle completed (`suspend_stats` 0 -> 1) and all 4 CPUs came back. After resume, rmtfs and ModemManager were active and the modem was running. The log has 0 oops/BUG/WARNING/usercopy/fortify/CFI lines.
+- **dm-verity (tmpfs scratch files, 1 MiB): PASS.**
+  - The fresh mapping reads identical to the file.
+  - One tampered byte gives an I/O error on read, logged as "data block 122 is corrupted".
+  - A wrong root hash still *activates*, but `veritysetup status` says `corrupted` and every read fails ("metadata block 1 is corrupted").
+  - So for RegenX: take the root hash from a trusted source, check `status` after opening, and pick a corruption policy (`--restart-on-corruption` or `--panic-on-corruption`). The default only returns EIO.
+- **Audio enumeration: as before.** The card `Lumia1520-Q6` and wcd9320 `quietlog-rc1` are present, and both SLIMbus functions are UP (0xca, 0xcb). The two "Failed to get logical address" lines are the usual deferred probes, logged since August. Nothing was played.
+- **Kernel feature check:** the active LSMs are capability, landlock, yama and apparmor. `dmesg_restrict=1`, `ptrace_scope=1`, `kptr_restrict=0`, the BPF JIT is still off, and `unprivileged_bpf_disabled=1`. The device-mapper targets are verity, crypt, striped, linear and error. There is no `hwrng` (qcom-rng has no self-test) and no watchdog.
+- **Modem cold-boot check: exit 3, because MODEM_FS1 and MODEM_FS2 changed since the 2026-09-10 (phone clock) check.**
+  - FS1 went from `e786a33704fe8e05` to `501b3bc1f37a00e0`, and FS2 from `18440a783f7e7822` to `0ac25f74a8e101be`.
+  - MODEM_FSC, MODEM_FSG (the golden copy), DPP and SSD are unchanged.
+  - Linux cannot have written them. rmtfs runs `-r`, so writes go to an in-memory shadow (modem doc, section 19), and the partitions are not opened for writing.
+  - The likely writer is Windows. During the r211 freeze recovery the phone was force-reset several times, and without vol-down it booted toward Windows (the logo stayed up). FS1 and FS2 are the two copies the Windows modem stack syncs.
+  - Otherwise the modem came up as on every boot: radio off, NetworkManager WWAN disabled, ModemManager `locked -> failed` (the same in all three reports).
+  - The M0 backup is still the restore point. Re-baselining the reference, or diffing against M0 privately, is the user's call.
