@@ -138,7 +138,7 @@ So the first such call traps, with kernel NEON held. ECB most likely survives be
 
 **Ramoops caught nothing.** pstore registers on r211 (`ramoops: using 0x80000@0x30fc0000`), yet every reset left it empty: lk reports a console size of 0. A duplicate ramoops node also fails with -22. So the crash-capture path is unproven. Never run `fastboot get_staged` while the ramoops console size is 0: it wedged lk's USB.
 
-## r212: staged
+## r212: staged, then PASS (2026-11-28)
 
 - **New `0012-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch`:** `SYM_TYPED_FUNC_START`/`SYM_FUNC_END` on the five functions, plus `#include <linux/cfi_types.h>`. It applies cleanly to 6.16.12. The planned M6 voice patch moves to 0013.
 - **`CONFIG_CRYPTO_SELFTESTS=y`** (`_FULL` off), so that every algorithm runs its test vectors when it registers. `CRYPTO_FIPS` stays hidden, because `MODULE_SIG` is off.
@@ -155,3 +155,45 @@ So the first such call traps, with kernel NEON held. ECB most likely survives be
 8. Then the r211 tests still pending: the dm-verity tamper test and `msm8974-smp-check.sh --suspend`.
 
 r210 stays the rollback.
+
+### r212 test boot: PASS
+
+The phone ran image `b32c08c24acb68a2` (kernel `#213`, clang 23.1.6) with 4 CPUs.
+
+**Boot self-tests ran for real this time.** `/proc/crypto` reports `selftest: passed` for all 53 algorithms. The NEON and ARM drivers are among them: `xts-aes-neonbs`, `ecb`/`cbc`/`ctr-aes-neonbs`, `nhpoly1305-neon`, `xchacha12-arm`, `xchacha20-arm`, `chacha20-arm`, `aes-arm` and `sha256-arm`. The boot log has no CFI report, no oops and no `alg: ... failed`. The only line from the self-test code is `alg: No test for stdrng (qcom-rng)`, which is informational.
+
+**The paths that froze r211 now pass** (`tools/afalg-roundtrip.py`, which encrypts, then decrypts and compares):
+
+| Test | Output (first 16 bytes) |
+|---|---|
+| `xts-aes-neonbs`, 16 B and 4 KiB, on CPU 0, 1, 2 and 3 | `8b15091413196e6d…`, identical to `xts(ecb(aes-generic))` and to x86; round trips OK |
+| `xchacha12-arm`, 32-byte IV | `351d76e123dc7cbd…`, identical to `xchacha12-generic` |
+| `adiantum(xchacha12-arm,aes-arm,nhpoly1305-neon)` | `cbf6334fdc7d91a4…`, identical to the all-generic instance; the default `adiantum(xchacha12,aes)` picks the NEON one |
+
+**dm-crypt round trips (kcryptd workers).** Each test writes 4 MiB, removes the mapping, then reads through a fresh one: aes-xts-plain64 256, aes-xts-plain64 512 and adiantum all came back identical, and the bytes on disk were encrypted. The driver's refcount went from 1 to 2 for each mapping, so `xts-aes-neonbs` and the NEON Adiantum instance were the ones in use.
+
+**`cryptsetup benchmark`** (MiB/s, encrypt / decrypt):
+
+| Cipher | Key | MiB/s |
+|---|---|---|
+| aes-xts | 256b | 41.0 / 37.3 |
+| aes-xts | 512b | 32.2 / 29.0 |
+| xchacha12,aes-adiantum | 256b | 77.9 / 77.9 |
+| xchacha20,aes-adiantum | 256b | 66.6 / 65.7 |
+| aes-cbc-essiv | 256b | 24.0 / 29.5 |
+
+For storage encryption on this SoC, Adiantum is about twice as fast as AES-XTS, so it is the one to use.
+
+**Module tree.** The r212 tree, 529 compressed modules, went into `/usr/lib/modules/6.16.12-regenx`, followed by `depmod`. The r211 tree is saved as `/root/modules-6.16.12-regenx-r211.tar`.
+- Extracting with `sudo tar` had kept the build user's uid 1000 as owner. The r211 tree was the same, and so were 11 hand-copied audio modules in the r210 `6.16.12` tree. That let an unprivileged user replace kernel modules. All of them are now `root:root`, with nothing group- or world-writable. Future installs use `tar --no-same-owner`.
+- `dmesg_restrict=1` is now in force (r211 hardening), so `dmesg` needs sudo.
+
+**Seen, not crypto:**
+- `failed while handling packet from 1:16392`: the modem's QRTR node, also seen during r211 runs 5 and 7.
+- The duplicate ramoops node fails with -22. The ramoops capture path is still unproven.
+- The phone's clock was at Sep 12, because nothing has synced the time.
+
+**Still to do on r212:**
+- the dm-verity tamper test;
+- `msm8974-smp-check.sh --suspend`;
+- the modem and audio regression checks.
