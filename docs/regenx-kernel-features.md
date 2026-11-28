@@ -111,3 +111,47 @@ All options in the proposal above are now in all three config copies (sha256 `10
 - `net.core.bpf_jit_enable=1`, then re-run the BPF probe; every program should report "jited". This needs a go, because it changes a kernel setting;
 - `kernel.kptr_restrict=1`;
 - a panic/oops policy for self-healing (`panic_on_oops=1`, short `kernel.panic`) belongs to RegenX's L6 policy, not the kernel.
+
+## r211 test boots: the crypto freeze (2026-11-28)
+
+r211 boots, and idles for 5 minutes without trouble. The first use of the new NEON crypto stops the whole phone within seconds: no console, no ramoops record, and with `panic=0` it stays stopped until it is force-reset. Seven debug runs narrowed it down. They used the cmdline-only image `boot-1520-r211-dbg.img` (`ignore_loglevel panic=0`), with `sysctl kernel.panic=0`, because the rootfs sets 120. `dmesg -w` was streamed over SSH.
+
+| Test (AF_ALG unless noted) | Result |
+|---|---|
+| user-mode VFP/NEON on each of the 4 CPUs | OK |
+| `ecb(aes-generic)`, `ecb-aes-neonbs` (16 B to 4 KiB), `ecb(aes-arm)` | OK, identical output |
+| `sha256` (NEON) hash, 16 KiB and 1 MiB | matches hashlib |
+| `xts(ecb(aes-generic))` and `xts(ecb-aes-neonbs)`, 4 KiB | OK, identical output (`8b15091413196e6d…`) |
+| `xts-aes-neonbs`, even one 16-byte block, on CPU0, with device IRQs moved to CPU1 or not | **phone stops** |
+| dm-crypt `xts(aes)` (picks neonbs) | **phone stops** |
+| `cryptsetup benchmark`: aes-xts, Adiantum | **phone stops** |
+
+These hypotheses were ruled out: NEON on secondary CPUs, the user VFP state save, interrupts during kernel NEON, and the scalar AES code.
+
+**Cause: kCFI.** The config has had `CFI_CLANG=y`, not permissive, since the port began. The arm32 asm entry points `aesbs_ecb_*`, `aesbs_xts_*` (aes-neonbs-core.S) and `nh_neon` (nh-neon-core.S) are plain `ENTRY()` symbols, so they carry no kCFI type id. The C glue calls them through function pointers:
+- XTS calls them via `__xts_crypt(..., aesbs_xts_encrypt)`;
+- Adiantum's NHPoly1305 passes `nh_neon` as a pointer.
+
+So the first such call traps, with kernel NEON held. ECB most likely survives because its helper is inlined into direct calls. arm64 marks exactly these functions with `SYM_TYPED_FUNC_START`. An audit of every other arm32 crypto asm entry point found no other that an enabled option calls through a pointer. So the bug was latent from the start, and r211's `AES_ARM_BS` and `NHPOLY1305_NEON` exposed it.
+
+**The boot "selftest: passed" lines meant nothing.** `CRYPTO_SELFTESTS` was off, and with it off, the kernel marks every algorithm as passed without testing it.
+
+**Ramoops caught nothing.** pstore registers on r211 (`ramoops: using 0x80000@0x30fc0000`), yet every reset left it empty: lk reports a console size of 0. A duplicate ramoops node also fails with -22. So the crash-capture path is unproven. Never run `fastboot get_staged` while the ramoops console size is 0: it wedged lk's USB.
+
+## r212: staged
+
+- **New `0012-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch`:** `SYM_TYPED_FUNC_START`/`SYM_FUNC_END` on the five functions, plus `#include <linux/cfi_types.h>`. It applies cleanly to 6.16.12. The planned M6 voice patch moves to 0013.
+- **`CONFIG_CRYPTO_SELFTESTS=y`** (`_FULL` off), so that every algorithm runs its test vectors when it registers. `CRYPTO_FIPS` stays hidden, because `MODULE_SIG` is off.
+- pkgrel 211 -> 212, with 16 sources aligned. The live pmaports tree is byte-identical to the repo mirror.
+
+**Test plan:**
+1. Check the embedded config.
+2. Boot the image. `AES_ARM_BS` is built in, so if the fix were wrong, the boot self-test itself would now stop the phone before SSH comes up. That outcome would be a clear answer too.
+3. Check that `/proc/crypto` and dmesg show real self-test results, with no `alg: ... failed`.
+4. Run AF_ALG `xts-aes-neonbs` at 16 B and 4 KiB; its output must equal the generic `8b15091413196e6d…`.
+5. Run `xchacha12-arm` with a 32-byte IV (the r211 script wrongly passed 16), then `adiantum`.
+6. Do a dm-crypt round trip.
+7. Run `cryptsetup benchmark`.
+8. Then the r211 tests still pending: the dm-verity tamper test and `msm8974-smp-check.sh --suspend`.
+
+r210 stays the rollback.
