@@ -425,6 +425,12 @@ if [ "$VERIFY_ONLY" = "0" ]; then
 	# --- install, export, image ---------------------------------------
 	step "install and export (interactive sudo)"
 	sudo -v || die "sudo authentication failed"
+	# Build any outdated package (the device package after a pkgrel bump)
+	# BEFORE install. If install has to build one itself, pmbootstrap's
+	# strict-mode zap runs mid-install, deletes chroot_native, and install
+	# then dies with "cannot change root directory to .../chroot_native"
+	# (r213, 2026-11-29). A non-forced build is a no-op when it is current.
+	pmbootstrap build "device-$DEVICE" || die "device package build failed"
 	pmbootstrap install --no-sparse || die "install failed"
 	pmbootstrap export || die "export failed"
 
