@@ -220,3 +220,35 @@ All of these ran on the same boot, at uptime 85 to 90 min.
   - The M0 backup is still the restore point. Re-baselining the reference, or diffing against M0 privately, is the user's call.
   - **Decision (2026-11-29): re-baseline.** `tools/msm8974-modem-boot-check.sh` now takes FS1 `501b3bc1f37a00e0` and FS2 `0ac25f74a8e101be` as the reference; the old values stay in a comment there. No diff against M0 was made, so the exact change is unknown. The modem boots and behaves normally from the new contents.
   - This sets up the real test: on boots that never reach Windows, FS1/FS2 must stay at the new values. A change on a Linux-only boot would mean something on Linux writes them, which is a real fault. Hold vol-down on forced resets so the phone goes to fastboot instead of Windows, or the check loses its meaning.
+
+## ramoops: why it never captured anything (2026-11-29)
+
+Found from the r212 boot log, `/proc/iomem` and lk2nd's source (`lk2nd/ramoops/ramoops.c`).
+
+- **lk2nd already provides ramoops.** With `lk2nd.pass-ramoops` it adds `/reserved-memory/ramoops@30f80000` (512 KiB at the end of lk's scratch area): dump records in the first 256 KiB, the console in the last 256 KiB (`0x30fc0000`). The kernel reserves it (`OF: reserved mem: 0x30f80000..0x30ffffff ... ramoops`). lk1st's `fastboot oem ramoops console` reads the console from `0x30fc0000`.
+- **The deviceinfo cmdline overrode it** with `ramoops.mem_address=0x30fc0000 ramoops.mem_size=0x80000 ramoops.console_size=0x40000 ramoops.record_size=0x2000`, there since the initial port. Module parameters win (`ramoops: using module parameters`), so the DT node then fails with `already initialized` / `-22`.
+- **What that did:**
+  - The kernel put its dump records at `0x30fc0000`, exactly where lk1st looks for the console. With no oops, that record is empty, so lk1st reported a console size of 0, and `get_staged` of a 0-byte stage wedged lk's USB.
+  - The kernel put its console at `0x31000000`-`0x3103ffff`. That is ordinary System RAM (`10000000-7fffffff`), not reserved. ramoops maps it without taking it from the page allocator, so since July every console line may have overwritten memory that belonged to something else, and anything else could overwrite the log.
+- **Fix:** drop the four `ramoops.*` parameters and keep `lk2nd.pass-ramoops`.
+  - `pmaports/device-nokia-rm940/deviceinfo` (device pkgrel 9).
+  - `tools/build-wcd9320-kernel.sh` also strips them from the built image's cmdline and refuses if one survives or `lk2nd.pass-ramoops` is missing, so an older device package can't bring them back.
+  - Test image without a rebuild: `boot-1520-r212-ramoopsfix.img` (sha256 `78a0cc33e25f7e33`), r212 with only the cmdline field changed.
+- **Not yet proven:** that the RAM survives the reset path. Test plan: boot the fixed image and check pstore uses `0x30f80000` with no `-22`; set `kernel.panic=10`; `echo c > /proc/sysrq-trigger`; the user holds vol-down through the reboot so it reaches lk1st (a Windows boot scrubs RAM and writes MODEM_FS1/FS2); run `fastboot oem ramoops regions` (information only, safe); boot the fixed image again and read `/sys/fs/pstore/`.
+
+## cpufreq: measured, and set aside as its own project (2026-11-29)
+
+- **All four cores run at about 958 MHz** (PMU cycle counter over a 0.5 s busy loop per CPU, r212), a fixed clock left by the firmware. MSM8974AB peaks at about 2.2 GHz. Idle temperatures are 41 C on the CPU zones.
+- **This kernel has no Krait frequency scaling for msm8974:** no `krait-cc`/HFPLL/L2 clock nodes or 8974 HFPLL data, no CPU `clocks` or OPP tables, no SAW/SPM voltage regulator setup. `qcom-cpufreq-nvmem` knows `qcom,msm8974`, but it needs all of those underneath it, plus the PVS/speed-bin fuses.
+- **Cost:** several driver and DT pieces plus fuse reading, where a wrong voltage means crashes or heat. That is a project, not an r213 item. At the fixed 958 MHz, nothing overheats and no throttling is needed.
+
+## r213 "freeze recovery": staged (2026-11-29)
+
+Goal: a hang like r211's should end in a panic that ramoops captures, not a dead phone.
+
+- **Config** (both copies, sha512 `f2b559c56321e1e8`):
+  - `WATCHDOG=y`, `WATCHDOG_CORE=y`, no `NOWAYOUT`, `WATCHDOG_SYSFS=y`, pretimeout governor `panic` as the default, `QCOM_WDT=m`. The DT node `watchdog@f9017000` (`qcom,kpss-wdt`, bark IRQ SPI 3) is already enabled. As a module, nothing touches the hardware until it is loaded, and the watchdog only runs once something opens `/dev/watchdog`.
+  - `SOFTLOCKUP_DETECTOR=y`, `HARDLOCKUP_DETECTOR=y` (the buddy detector: arm32 has no NMI), `DETECT_HUNG_TASK=y` (120 s). None of them panics by default. That is a runtime choice (`kernel.softlockup_panic`, `hardlockup_panic`, `hung_task_panic`, `panic_on_oops`).
+- `pkgrel` 212 -> 213.
+- **Risk:** Windows' ACPI declares no watchdog (GTDT has no platform timers), so WP never told us whether the non-secure side may use the APSS watchdog. A secure-only block would fault on register access. A bite resets through TZ to an unknown place (maybe Windows, maybe download mode). So the bite test is a separate, deliberate step after the ramoops proof.
+- **Test plan:** check the embedded config; load `qcom_wdt`; read `/sys/class/watchdog/watchdog0` (timeout, pretimeout); open it, pet it for 60 s, then close it with the magic `V` (proves control, no reset). Only with a separate go: stop petting -> bark -> panic -> ramoops -> bite.

@@ -448,6 +448,20 @@ print(d[64:576].rstrip(b'\0').decode())
 	*"$ROOT_UUID"*) ;;
 	*) die "root UUID substitution did not take" ;;
 	esac
+	# ramoops: lk2nd.pass-ramoops already adds a reserved DT node at the end of
+	# lk's scratch area, laid out the way lk1st's "fastboot oem ramoops" reads it.
+	# The old ramoops.* module params override that node with a region 256 KiB
+	# higher, whose console zone is unreserved RAM (docs/regenx-kernel-features.md,
+	# "ramoops"). Drop them even if an older device package still carries them.
+	NEW=$(printf ' %s ' "$NEW" | sed -E 's/ ramoops\.[a-z_]+=[^ ]*//g; s/  +/ /g;
+		s/^ //; s/ $//')
+	case " $NEW " in
+	*" ramoops."*) die "a ramoops.* param survived" ;;
+	esac
+	case " $NEW " in
+	*" lk2nd.pass-ramoops "*) ;;
+	*) die "lk2nd.pass-ramoops is missing from the cmdline" ;;
+	esac
 	# The console: quiet unless --debug-console (see the usage above).
 	if [ "$DEBUG_CONSOLE" = "0" ]; then
 		NEW=$(printf ' %s ' "$NEW" | sed 's/ ignore_loglevel / /g; s/ loglevel=[0-9]* / /g;
