@@ -18,8 +18,10 @@ set -u
 STAMP=$(date -u '+%Y%m%dT%H%M%SZ')
 OUT="/var/log/msm8974-modem-boot-check-$STAMP.txt"
 PARTS="MODEM_FS1 MODEM_FS2 MODEM_FSC MODEM_FSG DPP SSD"
-# first 16 hex digits of each sha256, as logged since M4
-REF="${REF:-MODEM_FS1=e786a33704fe8e05 MODEM_FS2=18440a783f7e7822 MODEM_FSC=fac43e5c5e86b963 MODEM_FSG=f5a8780814ef1483 DPP=b9fed6c58ed3f876 SSD=9f88bd8e8583c4bb }"
+# first 16 hex digits of each sha256, as logged since M4. FS1/FS2 re-baselined
+# 2026-11-29 after Windows (booted during the r211 force-resets) synced its EFS:
+# previous FS1=e786a33704fe8e05 FS2=18440a783f7e7822 (docs/regenx-kernel-features.md).
+REF="${REF:-MODEM_FS1=501b3bc1f37a00e0 MODEM_FS2=0ac25f74a8e101be MODEM_FSC=fac43e5c5e86b963 MODEM_FSG=f5a8780814ef1483 DPP=b9fed6c58ed3f876 SSD=9f88bd8e8583c4bb }"
 redact() {
 	sed -E -e '/([Ee]quipment id|[Dd]evice id|device-identifier|IMEI|imei|IMSI|imsi|ICCID|iccid|[Oo]wn number|own-numbers|[Ee]id|ESN|MEID|[Ss]erial)/ { s/(: |= ?)[^ ].*/\1<redacted>/; }' \
 	       -e 's/[0-9]{14,}/<redacted-digits>/g'
