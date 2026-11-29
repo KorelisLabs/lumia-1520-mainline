@@ -89,6 +89,12 @@ Method: `net.core.bpf_jit_enable` set to 1, `regenx-bpf-probe.py` re-run (once f
 
 Conclusion: turn the JIT on at boot (a sysctl in RegenX's setup), and keep BPF programs free of subprograms.
 
+### JIT on at boot (2026-11-29, r212)
+
+Re-tested on r212 first, because its config differs from r210 and kCFI (strict) checks every indirect call into a JIT image: 10 programs JIT-compiled, 64-bit arithmetic correct at 223 ns/run (jited 156 bytes), the subprogram correct and still interpreted, 20 more repeats with no wrong result, 0 kernel error/CFI lines before and after.
+
+Then installed `tools/regenx/sysctl.d/60-regenx-bpf-jit.conf` as `/etc/sysctl.d/60-regenx-bpf-jit.conf` (root:root 0644, `net.core.bpf_jit_enable = 1`). Checked by setting the JIT back to 0 and restarting `systemd-sysctl`: it came back as 1. `unprivileged_bpf_disabled=1` (Alpine's `00-alpine.conf`) is unchanged, so only root can load programs.
+
 ## r211 "regenx-base": staged
 
 All options in the proposal above are now in all three config copies (sha256 `10bf5e7d87acf0b2`). `AUDITSYSCALL` follows from `AUDIT` (`def_bool`). pkgrel 210 -> 211, and all 15 checksums match.
