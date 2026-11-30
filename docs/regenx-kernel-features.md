@@ -267,3 +267,24 @@ Goal: a hang like r211's should end in a panic that ramoops captures, not a dead
 - `pkgrel` 212 -> 213.
 - **Risk:** Windows' ACPI declares no watchdog (GTDT has no platform timers), so WP never told us whether the non-secure side may use the APSS watchdog. A secure-only block would fault on register access. A bite resets through TZ to an unknown place (maybe Windows, maybe download mode). So the bite test is a separate, deliberate step after the ramoops proof.
 - **Test plan:** check the embedded config; load `qcom_wdt`; read `/sys/class/watchdog/watchdog0` (timeout, pretimeout); open it, pet it for 60 s, then close it with the magic `V` (proves control, no reset). Only with a separate go: stop petting -> bark -> panic -> ramoops -> bite.
+
+### r213 watchdog results (2026-11-30)
+
+- **Boot:** all 20 config checks match, 4 CPUs, no CFI/self-test/module errors. r213 needs its own module tree (every module's `__versions` differs from r212's under the same `6.16.12-regenx`), so it was installed with r212's tree tarred to `/root/modules-6.16.12-regenx-r212.tar`. `qcom_wdt` auto-loads from the DT and probes without a fault.
+- **Feeding works:** opened, fed every 5 s for 300 s (longer than any bite below), magic-closed, `state=inactive`, no reset.
+- **A bite resets the phone**, into lk1st when vol-down is held. **Linux does not set when it bites:**
+
+  | timeout set | reset after last feed |
+  |---|---|
+  | 30 s | 244-250 s |
+  | 10 s | 280 s |
+  | 30 s (accidental, untimed) | > 164 s |
+
+  The reset time does not follow the timeout, so the bark/bite times Linux writes are probably ignored and the firmware's own value applies (about 4-5 minutes). The bark (pretimeout panic) never fired. `bootstatus` reads 0 after a bite (the boot chain probably clears `WDT_STS`).
+- **MODEM_FS1 changed** across the bites: `501b3bc1f37a00e0` -> `552b3005f2392e55`. FS2, FSC, FSG, DPP and SSD are unchanged.
+  - It was still `501b` after the panic reset, the warm reboot and the first (accidental) bite. So it changed at the second or third bite; the boot between them was not checked.
+  - All 3072 sectors differ from both the old FS1 and FSG, so it is a complete new image, the way a full EFS sync looks, not damage to a few sectors.
+  - rmtfs still runs with `-r`, so the modem's writes stay in memory and Linux did not write it. Something in the boot chain after a watchdog reset is the suspect.
+  - The modem boots normally on it (MBA and MPSS decrypted, `running`, ModemManager the same as before).
+  - A private copy of the new FS1 is in WSL `~/modem-backup/20261130-fs1-changed/` (device-specific: never commit or upload). No copy of the `501b` content exists; the only backup is the Nov-14 one (`e786a337`).
+- **Test-harness lessons:** systemd stops an ssh session's scope when the session ends and kills everything in it, `sudo setsid -f` included, which twice left the watchdog armed and unfed. Use `systemd-run`. The first ssh after an idle spell fails, so keep one session open for timing.
