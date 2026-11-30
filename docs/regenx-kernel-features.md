@@ -236,6 +236,21 @@ Found from the r212 boot log, `/proc/iomem` and lk2nd's source (`lk2nd/ramoops/r
   - Test image without a rebuild: `boot-1520-r212-ramoopsfix.img` (sha256 `78a0cc33e25f7e33`), r212 with only the cmdline field changed.
 - **Not yet proven:** that the RAM survives the reset path. Test plan: boot the fixed image and check pstore uses `0x30f80000` with no `-22`; set `kernel.panic=10`; `echo c > /proc/sysrq-trigger`; the user holds vol-down through the reboot so it reaches lk1st (a Windows boot scrubs RAM and writes MODEM_FS1/FS2); run `fastboot oem ramoops regions` (information only, safe); boot the fixed image again and read `/sys/fs/pstore/`.
 
+### Result (2026-11-29/30, r213): the region does not survive any reset
+
+Run on r213, which carries the same cmdline fix (r212's modules were already replaced).
+
+- **The kernel side is right now:** `OF: reserved mem: 0x30f80000..0x30ffffff ... ramoops`, `ramoops: using 0x80000@0x30f80000`, no `-22`, module parameters read back as `0x30f80000`/`0x80000`/`0x40000`/`0x2000`.
+- **Panic test:** marker in kmsg, `kernel.panic=30`, `echo c > /proc/sysrq-trigger`, caught in lk1st with vol-down. `fastboot oem ramoops regions`: `DUMP:` lists nothing and `CONSOLE: (0x0) 0x0`. The kernel had written a `DBGC` header into every zone at probe, so the signatures reading 0 mean the 512 KiB was zeroed, not merely empty. Rebooting r213: `/sys/fs/pstore` empty.
+- **Warm reboot test:** `qcom_wdt` unloaded (so systemd's `RebootWatchdogUSec=10min` could not arm it), `/sys/kernel/reboot/mode` set to `warm` (the default is `cold`), `systemctl reboot --reboot-argument=bootloader` after about 25 h of uptime, so the console zone was full. pm8941-pwrkey's reboot notifier then programs `PON_PS_HOLD_RST_CTL` to WARM_RESET. lk1st: same `CONSOLE: (0x0) 0x0`.
+- **Not lk:** lk2nd clears the region only with `lk2nd.pass-ramoops=zap`, and `oem ramoops regions` only reads.
+- **Conclusion:** something before lk1st zeroes `0x30f80000` on both warm and cold resets. The likely suspect is the Windows Phone UEFI (memory clearing on reset), which runs on every reset before BootShim. Whether it clears all of RAM or only the memory it uses itself is untested. A cheap way to tell: put the zone in RAM the kernel never maps (`mem=` below the top plus `ramoops.mem_address` up there, `lk2nd.pass-ramoops` off), warm reboot, then read `/sys/fs/pstore` on the next boot.
+- **Practical consequence:** RAM crash logs do not work on this phone as booted today. The `ramoops.*` fix still stands (it stopped the kernel writing into unreserved RAM). Panic diagnostics need another route: the persistent journal, or a log streamed to the PC over USB during bring-up.
+- **Side findings:**
+  - **qcom_wdt** auto-loads from the DT at boot without a fault (identity `qcom_wdt`, state inactive, timeout 30 s, max 31 s, pretimeout 1). So the non-secure side can at least access the watchdog's registers.
+  - **systemd** arms `/dev/watchdog0` on every reboot (`RebootWatchdogUSec=10min`) now that a driver exists.
+  - **SSH:** the first ssh connection after an idle spell times out (`server not responding`) and the next one works. Warm the link with a throwaway `ssh true` before anything one-shot.
+
 ## cpufreq: measured, and set aside as its own project (2026-11-29)
 
 - **All four cores run at about 958 MHz** (PMU cycle counter over a 0.5 s busy loop per CPU, r212), a fixed clock left by the firmware. MSM8974AB peaks at about 2.2 GHz. Idle temperatures are 41 C on the CPU zones.

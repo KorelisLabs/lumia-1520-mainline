@@ -106,6 +106,9 @@ irrelevant during bring-up.)
   (`fastboot oem ramoops regions` first, which is safe; `oem ramoops console`
   + `get_staged` only when the console size is non-zero).
   Note: if the crash falls through to Windows, a full Windows boot scrubs it.
+  **Tested 2026-11-29/30 (r213): the region is zeroed on both panic (cold) and
+  warm resets, before lk1st runs, so ramoops captures nothing as booted today**
+  (`docs/regenx-kernel-features.md`, "ramoops", "Result").
 - The framebuffer console (`console=tty0 ignore_loglevel`) is the primary
   boot-time diagnostic — the display works from the first kernel second.
 - `clk_ignore_unused pd_ignore_unused` are required: much of the hardware
