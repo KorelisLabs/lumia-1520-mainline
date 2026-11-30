@@ -820,7 +820,7 @@ The fix belongs in qcom_bam_dmux: reset the channel state when the modem goes do
 - the net ports tagged;
 - MM in `disabled`/`failed` with power `low`/`off`;
 - NetworkManager WWAN disabled;
-- the six partition hashes against the M4 reference (FS1/FS2 re-baselined 2026-11-29 after a Windows boot synced them; see `docs/regenx-kernel-features.md`, "r212 remaining checks").
+- the six partition hashes against the M4 reference (FS1/FS2 re-baselined 2026-11-29 after a Windows boot synced them; see `docs/regenx-kernel-features.md`, "r212 remaining checks". FS1 re-baselined again 2026-11-30 to `552b3005f2392e55` after it was rewritten during the r213 watchdog bite tests with rmtfs read-only; see "r213 watchdog results" there).
 
 ## 30. Cold boot: PASS -- the modem comes up by itself
 
