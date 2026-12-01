@@ -100,7 +100,7 @@ irrelevant during bring-up.)
 ## Debugging aids that survive this environment
 
 - `lk2nd.pass-ramoops` on the cmdline (and **no** `ramoops.*` module params;
-  see `docs/regenx-kernel-features.md`, "ramoops"): lk2nd adds a reserved
+  see `docs/kernel-features.md`, "ramoops"): lk2nd adds a reserved
   ramoops node at `0x30f80000`; if the kernel gets far enough to arm pstore,
   a panic should survive a warm reset and be readable from lk1st
   (`fastboot oem ramoops regions` first, which is safe; `oem ramoops console`
@@ -108,7 +108,7 @@ irrelevant during bring-up.)
   Note: if the crash falls through to Windows, a full Windows boot scrubs it.
   **Tested 2026-11-29/30 (r213): the region is zeroed on both panic (cold) and
   warm resets, before lk1st runs, so ramoops captures nothing as booted today**
-  (`docs/regenx-kernel-features.md`, "ramoops", "Result").
+  (`docs/kernel-features.md`, "ramoops", "Result").
 - The framebuffer console (`console=tty0 ignore_loglevel`) is the primary
   boot-time diagnostic — the display works from the first kernel second.
 - `clk_ignore_unused pd_ignore_unused` are required: much of the hardware

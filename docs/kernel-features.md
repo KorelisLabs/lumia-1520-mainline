@@ -1,22 +1,22 @@
-# RegenX-AE kernel feature check (r210, 2026-11-19)
+# Kernel security and observability features (r210-r213, 2026-11-19 to 11-30)
 
-**Question:** what does the 1520's kernel already give the RegenX-AE layers (concept doc §6-7, substrate v0.5)? What has to change before the PoC (concept doc §12)?
+**Question:** what does the 1520's kernel offer for verified boot, recovery, telemetry (eBPF, audit), firewalling, sandboxing and storage encryption, and what config changes make those usable?
 
-**Method:** run `tools/regenx-kernel-check.sh` on the running r210 kernel (4 CPUs, `#211`). It reads `/proc/config.gz` per layer, runtime state, installed tools, and `tools/regenx-bpf-probe.py`. The probe loads minimal eBPF programs and maps through the raw `bpf(2)` syscall and attaches nothing. Package availability was checked against the cached armv7 APKINDEX. Report on the phone: `/var/log/regenx-kernel-check-20260912T010027Z.txt` (the phone clock is wrong; there is no network time).
+**Method:** run `tools/kernel-feature-check.sh` on the running r210 kernel (4 CPUs, `#211`). It reads `/proc/config.gz` per layer, runtime state, installed tools, and `tools/bpf-probe.py`. The probe loads minimal eBPF programs and maps through the raw `bpf(2)` syscall and attaches nothing. Package availability was checked against the cached armv7 APKINDEX. Report on the phone: `/var/log/kernel-feature-check-20260912T010027Z.txt` (the phone clock is wrong; there is no network time).
 
-## Verdict per layer
+## Verdict per area
 
-| Layer | Today | Blocking for the PoC? |
+| Area | Today | What is missing |
 |---|---|---|
-| L0 verified root | dm core built in; `dm-verity` is a **module**; `veritysetup`/`dmsetup` installed. No FEC, root-hash signature, IMA/EVM, fs-verity, module signing or lockdown. | Yes, for criterion 4. Make `DM_VERITY=y` (the initramfs then needs no module). |
-| L1 snapshot/heal | btrfs and f2fs built in; overlayfs and dm-thin modules; no dm-snapshot; inotify yes, **fanotify no**; pstore/ramoops yes; **no watchdog driver**. | No. The substrate's LocalCopy store works now. fanotify gives real-time detection instead of polling. |
-| L2 telemetry | **eBPF works** (see below). **Audit is off** (`CONFIG_AUDIT` n), so the substrate's `AuditLogWatcher` has no source. The process-events connector is off. | Partly. The polling and eBPF paths work. The audit backend needs `AUDIT`+`AUDITSYSCALL`. |
-| L3 network | nftables as modules (ct, log, limit, reject, nat, masq); `nft` installed; WireGuard and TUN modules. No `NFT_SOCKET` (cgroup-v2 matching), NFLOG, ctnetlink, NFQUEUE or `xt_owner`. | No. `block_endpoint` can work now. Per-app egress and the planned NFLOG/conntrack stream need the missing options. |
-| L4 sandbox | seccomp-filter, all namespaces and cgroup v2 work. **The only active LSM is `capability`**: AppArmor, SELinux, Landlock and Yama are all off. | Not for criteria 1-4. Yes for the L4 per-app story. |
-| L5 data at rest | dm-crypt, XTS and GCM built in, but AES is **`aes-generic` only**. No NEON AES, no Adiantum, no QCE driver. Keyrings yes; encrypted/trusted keys no (no TPM/TEE anyway, concept §3). | Not for the PoC criteria. LUKS would be slow on generic AES. |
-| Hardening | stack protector strong, strict RWX, VMAP stack, SW PAN, branch-predictor hardening, dmesg restrict, unprivileged BPF off. Off: hardened usercopy, fortify, slab freelist hardening/random, init-on-alloc, Yama, `STRICT_DEVMEM`. `LEGACY_TIOCSTI` is on. | No. These are cheap upgrades. |
+| Verified root | dm core built in; `dm-verity` is a **module**; `veritysetup`/`dmsetup` installed. No FEC, root-hash signature, IMA/EVM, fs-verity, module signing or lockdown. | `DM_VERITY=y`, so a verity root needs no module in the initramfs. |
+| Snapshot/recovery | btrfs and f2fs built in; overlayfs and dm-thin modules; no dm-snapshot; inotify yes, **fanotify no**; pstore/ramoops yes; **no watchdog driver**. | fanotify, for real-time file-change detection instead of polling. |
+| Telemetry | **eBPF works** (see below). **Audit is off** (`CONFIG_AUDIT` n). The process-events connector is off. | `AUDIT`+`AUDITSYSCALL` for an audit log; the process-events connector. |
+| Network | nftables as modules (ct, log, limit, reject, nat, masq); `nft` installed; WireGuard and TUN modules. No `NFT_SOCKET` (cgroup-v2 matching), NFLOG, ctnetlink, NFQUEUE or `xt_owner`. | Basic nftables rules work now. Per-app egress and NFLOG/conntrack event streams need the missing options. |
+| Sandbox | seccomp-filter, all namespaces and cgroup v2 work. **The only active LSM is `capability`**: AppArmor, SELinux, Landlock and Yama are all off. | An LSM (AppArmor or Landlock) for per-app confinement. |
+| Data at rest | dm-crypt, XTS and GCM built in, but AES is **`aes-generic` only**. No NEON AES, no Adiantum, no QCE driver. Keyrings yes; encrypted/trusted keys no (the phone has no usable TPM/TEE). | NEON AES and Adiantum; LUKS would be slow on generic AES. |
+| Hardening | stack protector strong, strict RWX, VMAP stack, SW PAN, branch-predictor hardening, dmesg restrict, unprivileged BPF off. Off: hardened usercopy, fortify, slab freelist hardening/random, init-on-alloc, Yama, `STRICT_DEVMEM`. `LEGACY_TIOCSTI` is on. | Cheap upgrades, listed below. |
 
-## eBPF on armv7: the concept doc's [Open] question, answered
+## eBPF on armv7
 
 Every one of these loads on this kernel (as root):
 - **Maps:** hash, array, LRU hash, per-CPU hash, perf event array and **ring buffer**.
@@ -31,7 +31,7 @@ Limits, stated plainly:
 - **No fentry/fexit and no BPF-LSM.** These need the BPF trampoline (`DYNAMIC_FTRACE_WITH_DIRECT_CALLS`), which arm32 does not have. `CONFIG_BPF_LSM=y` is therefore useless here. Enforcement goes through cgroup programs instead: `cgroup_sock_addr` connect hooks give **per-cgroup (per-app) egress blocking without nftables**.
 - **No per-syscall tracepoints** (`FTRACE_SYSCALLS` n). `raw_syscalls` covers them with a syscall-number filter.
 
-So the substrate's planned `aya` backend is viable on armv7 for tracepoint, kprobe and cgroup programs. It cannot use LSM or fentry programs on this device. The polling and audit backends remain the fallbacks the concept doc expected.
+So an eBPF-based monitor (libbpf, aya and the like) is viable on armv7 with tracepoint, kprobe and cgroup programs. It cannot use LSM or fentry programs on this device; audit or polling are the fallbacks.
 
 ## Userspace (Alpine armv7 index)
 
@@ -39,25 +39,25 @@ Installed on the phone: `nft`, `cryptsetup`, `veritysetup`, `dmsetup`, `btrfs`.
 
 Available in Alpine but not installed: `audit`, `bpftool`, `bpftrace`, `bcc`, `libbpf`, `bubblewrap`, `flatpak`, `apparmor` and `apparmor-utils`, `wireguard-tools`, `squashfs-tools`, `erofs-utils`, `fsverity-utils`, `ima-evm-utils`, `aide`, `libseccomp`, `iptables`, `rust` and `cargo`. The phone has no internet yet, so these go on via scp'd `.apk` files or after tethering.
 
-**Substrate note:** the README's `auditctl ... -F arch=b64 -S execve` rule is for x86-64. On the 1520 it must be `-F arch=b32` (armeabi).
+**Audit note:** syscall rules copied from x86-64 (`auditctl ... -F arch=b64 -S execve`) match nothing here. On the 1520 they must use `-F arch=b32` (armeabi).
 
 ## Module caveat
 
-The phone's rootfs still carries kernel package **r4** (and device package r4). Boot images are `fastboot boot`ed, so `/lib/modules/6.16.12` is r4's. Those modules load into r210 only because the symbol CRCs (`modversions`) still match; `nf_tables`, `tun` and `qcom_rng` are loaded. Any option newly set to `=m` will be **absent** on the phone until the matching kernel package is installed on the rootfs. Options the PoC depends on should therefore be `=y`, or the kernel package must be installed alongside each test image.
+The phone's rootfs still carries kernel package **r4** (and device package r4). Boot images are `fastboot boot`ed, so `/lib/modules/6.16.12` is r4's. Those modules load into r210 only because the symbol CRCs (`modversions`) still match; `nf_tables`, `tun` and `qcom_rng` are loaded. Any option newly set to `=m` will be **absent** on the phone until the matching kernel package is installed on the rootfs. Options a test depends on should therefore be `=y`, or the kernel package must be installed alongside each test image.
 
-## Proposed r211 "regenx-base" config (not staged)
+## Proposed r211 "security-base" config (not staged)
 
-**PoC-required:**
+**Integrity, telemetry and firewall:**
 - `DM_VERITY=y`;
 - `AUDIT=y`, `AUDITSYSCALL=y`;
 - `CONNECTOR=y`, `PROC_EVENTS=y` (cheap fork/exec/exit events);
 - `FANOTIFY=y`, `FANOTIFY_ACCESS_PERMISSIONS=y`;
 - `NF_TABLES=y` with `NFT_CT`, `NFT_LOG`, `NFT_REJECT`, `NFT_LIMIT`=y, plus `NFT_SOCKET`, `NFT_FIB_INET`, `NETFILTER_NETLINK_LOG` and `NF_CT_NETLINK` (=y).
 
-**L4/L5:**
+**Sandboxing and storage encryption:**
 - `SECURITY_NETWORK`, `SECURITY_PATH`, `SECURITY_APPARMOR`, `SECURITY_LANDLOCK`, `SECURITY_YAMA`, with `LSM="landlock,lockdown,yama,integrity,apparmor"`;
 - `CRYPTO_AES_ARM`, `CRYPTO_AES_ARM_BS` (NEON bit-sliced AES-XTS), `CRYPTO_ADIANTUM`, `CRYPTO_NHPOLY1305_NEON`, `CRYPTO_CHACHA20_NEON=y`. Krait has no AES instructions, and Adiantum was designed for exactly this class of CPU;
-- `FS_VERITY=y` (kernel-verified golden-store files for L1).
+- `FS_VERITY=y` (kernel-verified read-only files).
 
 **Cheap hardening:**
 - `HARDENED_USERCOPY`, `FORTIFY_SOURCE`, `SLAB_FREELIST_HARDENED`, `SLAB_FREELIST_RANDOM`, `SHUFFLE_PAGE_ALLOCATOR`, `LIST_HARDENED`, `SCHED_STACK_END_CHECK`, `STRICT_DEVMEM`;
@@ -74,10 +74,10 @@ The phone's rootfs still carries kernel package **r4** (and device package r4). 
 
 ## BPF JIT test (2026-11-19, r210)
 
-Method: `net.core.bpf_jit_enable` set to 1, `regenx-bpf-probe.py` re-run (once fully, then 20 more times), then set back to 0. There were no kernel errors before or after.
+Method: `net.core.bpf_jit_enable` set to 1, `bpf-probe.py` re-run (once fully, then 20 more times), then set back to 0. There were no kernel errors before or after.
 
 - **Compiled:** every program type above JIT-compiles to ARM code (52 bytes for `r0 = 0; exit`). So does the pid_tgid + ring-buffer tracepoint program (252 bytes). All 20 repeats were identical.
-- **Not compiled: BPF-to-BPF calls.** They stay in the interpreter. The arm32 JIT has no subprogram support, and with `BPF_JIT_ALWAYS_ON` off the kernel silently falls back. Do **not** set `BPF_JIT_ALWAYS_ON`, or such programs stop loading. RegenX's BPF code should inline its helpers (`__always_inline`) so that it compiles.
+- **Not compiled: BPF-to-BPF calls.** They stay in the interpreter. The arm32 JIT has no subprogram support, and with `BPF_JIT_ALWAYS_ON` off the kernel silently falls back. Do **not** set `BPF_JIT_ALWAYS_ON`, or such programs stop loading. BPF code for this kernel should inline its helpers (`__always_inline`) so that it compiles.
 - **Execution** (`BPF_PROG_TEST_RUN`, 200000 runs):
 
   | Program | Result | Interpreter | JIT |
@@ -87,20 +87,20 @@ Method: `net.core.bpf_jit_enable` set to 1, `regenx-bpf-probe.py` re-run (once f
 
   The run times include `test_run`'s per-run overhead.
 
-Conclusion: turn the JIT on at boot (a sysctl in RegenX's setup), and keep BPF programs free of subprograms.
+Conclusion: turn the JIT on at boot (a sysctl), and keep BPF programs free of subprograms.
 
 ### JIT on at boot (2026-11-29, r212)
 
 Re-tested on r212 first, because its config differs from r210 and kCFI (strict) checks every indirect call into a JIT image: 10 programs JIT-compiled, 64-bit arithmetic correct at 223 ns/run (jited 156 bytes), the subprogram correct and still interpreted, 20 more repeats with no wrong result, 0 kernel error/CFI lines before and after.
 
-Then installed `tools/regenx/sysctl.d/60-regenx-bpf-jit.conf` as `/etc/sysctl.d/60-regenx-bpf-jit.conf` (root:root 0644, `net.core.bpf_jit_enable = 1`). Checked by setting the JIT back to 0 and restarting `systemd-sysctl`: it came back as 1. `unprivileged_bpf_disabled=1` (Alpine's `00-alpine.conf`) is unchanged, so only root can load programs.
+Then installed `tools/rootfs/sysctl.d/60-bpf-jit.conf` as `/etc/sysctl.d/60-bpf-jit.conf` (root:root 0644, `net.core.bpf_jit_enable = 1`). Checked by setting the JIT back to 0 and restarting `systemd-sysctl`: it came back as 1. `unprivileged_bpf_disabled=1` (Alpine's `00-alpine.conf`) is unchanged, so only root can load programs.
 
-## r211 "regenx-base": staged
+## r211 "security-base": staged
 
 All options in the proposal above are now in all three config copies (sha256 `10bf5e7d87acf0b2`). `AUDITSYSCALL` follows from `AUDIT` (`def_bool`). pkgrel 210 -> 211, and all 15 checksums match.
 
-**The module ABI changes, so r211 gets its own release.** `AUDIT` and the LSM options change core structures such as `task_struct`. With `modversions`, every module on the phone would then refuse to load, including the modem, audio, touch and the USB gadget (`libcomposite`, `usb_f_ncm`), which would cut SSH off. So r211 sets `CONFIG_LOCALVERSION="-regenx"`:
-- `uname -r` becomes `6.16.12-regenx`, and its modules live in their own `/lib/modules/6.16.12-regenx`;
+**The module ABI changes, so r211 gets its own release.** `AUDIT` and the LSM options change core structures such as `task_struct`. With `modversions`, every module on the phone would then refuse to load, including the modem, audio, touch and the USB gadget (`libcomposite`, `usb_f_ncm`), which would cut SSH off. So r211 sets a `CONFIG_LOCALVERSION` suffix (`-lumia` from the next build; r211-r213 used an earlier name, written `<suffix>` below):
+- `uname -r` becomes `6.16.12-lumia`, and its modules live in their own `/lib/modules/6.16.12-lumia`;
 - this is installed **whole** from the r211 package; the existing `6.16.12` tree is not touched;
 - booting r210 again is a full rollback.
 
@@ -116,7 +116,7 @@ All options in the proposal above are now in all three config copies (sha256 `10
 **Runtime, no rebuild:**
 - `net.core.bpf_jit_enable=1`, then re-run the BPF probe; every program should report "jited". This needs a go, because it changes a kernel setting;
 - `kernel.kptr_restrict=1`;
-- a panic/oops policy for self-healing (`panic_on_oops=1`, short `kernel.panic`) belongs to RegenX's L6 policy, not the kernel.
+- a panic/oops policy (`panic_on_oops=1`, short `kernel.panic`) is a userspace choice, not a kernel config.
 
 ## r211 test boots: the crypto freeze (2026-11-28)
 
@@ -190,7 +190,7 @@ The phone ran image `b32c08c24acb68a2` (kernel `#213`, clang 23.1.6) with 4 CPUs
 
 For storage encryption on this SoC, Adiantum is about twice as fast as AES-XTS, so it is the one to use.
 
-**Module tree.** The r212 tree, 529 compressed modules, went into `/usr/lib/modules/6.16.12-regenx`, followed by `depmod`. The r211 tree is saved as `/root/modules-6.16.12-regenx-r211.tar`.
+**Module tree.** The r212 tree, 529 compressed modules, went into `/usr/lib/modules/6.16.12-<suffix>`, followed by `depmod`. The r211 tree is saved as `/root/modules-6.16.12-<suffix>-r211.tar`.
 - Extracting with `sudo tar` had kept the build user's uid 1000 as owner. The r211 tree was the same, and so were 11 hand-copied audio modules in the r210 `6.16.12` tree. That let an unprivileged user replace kernel modules. All of them are now `root:root`, with nothing group- or world-writable. Future installs use `tar --no-same-owner`.
 - `dmesg_restrict=1` is now in force (r211 hardening), so `dmesg` needs sudo.
 
@@ -208,7 +208,7 @@ All of these ran on the same boot, at uptime 85 to 90 min.
   - The fresh mapping reads identical to the file.
   - One tampered byte gives an I/O error on read, logged as "data block 122 is corrupted".
   - A wrong root hash still *activates*, but `veritysetup status` says `corrupted` and every read fails ("metadata block 1 is corrupted").
-  - So for RegenX: take the root hash from a trusted source, check `status` after opening, and pick a corruption policy (`--restart-on-corruption` or `--panic-on-corruption`). The default only returns EIO.
+  - So for a verified root: take the root hash from a trusted source, check `status` after opening, and pick a corruption policy (`--restart-on-corruption` or `--panic-on-corruption`). The default only returns EIO.
 - **Audio enumeration: as before.** The card `Lumia1520-Q6` and wcd9320 `quietlog-rc1` are present, and both SLIMbus functions are UP (0xca, 0xcb). The two "Failed to get logical address" lines are the usual deferred probes, logged since August. Nothing was played.
 - **Kernel feature check:** the active LSMs are capability, landlock, yama and apparmor. `dmesg_restrict=1`, `ptrace_scope=1`, `kptr_restrict=0`, the BPF JIT is still off, and `unprivileged_bpf_disabled=1`. The device-mapper targets are verity, crypt, striped, linear and error. There is no `hwrng` (qcom-rng has no self-test) and no watchdog.
 - **Modem cold-boot check: exit 3, because MODEM_FS1 and MODEM_FS2 changed since the 2026-09-10 (phone clock) check.**
@@ -270,7 +270,7 @@ Goal: a hang like r211's should end in a panic that ramoops captures, not a dead
 
 ### r213 watchdog results (2026-11-30)
 
-- **Boot:** all 20 config checks match, 4 CPUs, no CFI/self-test/module errors. r213 needs its own module tree (every module's `__versions` differs from r212's under the same `6.16.12-regenx`), so it was installed with r212's tree tarred to `/root/modules-6.16.12-regenx-r212.tar`. `qcom_wdt` auto-loads from the DT and probes without a fault.
+- **Boot:** all 20 config checks match, 4 CPUs, no CFI/self-test/module errors. r213 needs its own module tree (every module's `__versions` differs from r212's under the same release name), so it was installed with r212's tree tarred to `/root/modules-6.16.12-<suffix>-r212.tar`. `qcom_wdt` auto-loads from the DT and probes without a fault.
 - **Feeding works:** opened, fed every 5 s for 300 s (longer than any bite below), magic-closed, `state=inactive`, no reset.
 - **A bite resets the phone**, into lk1st when vol-down is held. **Linux does not set when it bites:**
 
@@ -290,5 +290,5 @@ Goal: a hang like r211's should end in a panic that ramoops captures, not a dead
 - **Confirming bite (same day): no reset.** `qcom_wdt` loaded by hand (after the blacklist below), timeout 10 s, opened under `systemd-run`, fed once, then held open unfed: the phone stayed up for the full 360 s and was magic-closed. FS1-FSG unchanged (FS1 still `552b`).
   - So arming the watchdog and not feeding it does not reliably reset the phone: 3 resets (244-280 s), then none in 360 s. Either the bite depends on something the firmware does (TZ feeding the watchdog itself is one possibility), or the earlier resets had another cause that happened while it was armed.
   - The FS1 rewrite is therefore still unexplained; only "Linux did not write it" (rmtfs `-r`) is established.
-  - **Verdict:** this watchdog is not dependable freeze recovery. `tools/regenx/modprobe.d/regenx-no-wdt.conf` (`blacklist qcom_wdt`, installed as `/etc/modprobe.d/regenx-no-wdt.conf`) keeps it from loading, so systemd can no longer arm it on reboot. `modprobe qcom_wdt` still works by hand.
+  - **Verdict:** this watchdog is not dependable freeze recovery. `tools/rootfs/modprobe.d/msm8974-no-wdt.conf` (`blacklist qcom_wdt`, installed as `/etc/modprobe.d/msm8974-no-wdt.conf`) keeps it from loading, so systemd can no longer arm it on reboot. `modprobe qcom_wdt` still works by hand.
 - **Test-harness lessons:** systemd stops an ssh session's scope when the session ends and kills everything in it, `sudo setsid -f` included, which twice left the watchdog armed and unfed. Use `systemd-run`. The first ssh after an idle spell fails, so keep one session open for timing.

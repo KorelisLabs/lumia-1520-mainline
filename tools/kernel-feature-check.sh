@@ -1,18 +1,18 @@
 #!/bin/sh
 #
-# RegenX-AE kernel feature check -- docs/regenx-kernel-features.md.
+# Kernel security and observability feature check -- docs/kernel-features.md.
 #
-# Read-only inventory of what the running kernel gives the RegenX-AE layers
-# (concept doc section 6/7): the config options per layer, what is active at
+# Read-only inventory of what the running kernel offers for integrity,
+# recovery, telemetry, firewalling, sandboxing and encryption: config options per area, what is active at
 # runtime (LSMs, crypto drivers, tracing, watchdog, sysctls), which userspace
-# tools are installed, and -- through regenx-bpf-probe.py next to this script --
+# tools are installed, and -- through bpf-probe.py next to this script --
 # which eBPF program and map types load and JIT on this armv7 kernel.
 #
 # Changes nothing: no module loads, no sysctl writes, no mounts. The BPF probe
 # loads tiny "return 0" programs and closes them again; nothing is attached.
 #
-# Usage (as root on the phone): sh regenx-kernel-check.sh
-# Output: /var/log/regenx-kernel-check-<stamp>.txt
+# Usage (as root on the phone): sh kernel-feature-check.sh
+# Output: /var/log/kernel-feature-check-<stamp>.txt
 # Exit: 0 report written; 2 refused (no /proc/config.gz, or not root)
 
 set -u
@@ -20,7 +20,7 @@ set -u
 [ -r /proc/config.gz ] || { echo "no /proc/config.gz -- nothing to check against"; exit 2; }
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u '+%Y%m%dT%H%M%SZ')
-OUT="/var/log/regenx-kernel-check-$STAMP.txt"
+OUT="/var/log/kernel-feature-check-$STAMP.txt"
 CFG=$(mktemp); zcat /proc/config.gz > "$CFG"; trap 'rm -f "$CFG"' EXIT
 
 # opt LAYER NAME...: one line per option: y / m / n (set off) / - (not in this config)
@@ -37,39 +37,39 @@ opts() {
 sysctl_show() { for k in "$@"; do f=/proc/sys/$(echo "$k" | tr . /); printf '  %-40s %s\n' "$k" "$( [ -r "$f" ] && cat "$f" || echo absent)"; done; }
 
 {
-echo "== RegenX kernel feature check $STAMP"
+echo "== kernel feature check $STAMP"
 echo "kernel: $(uname -r) $(uname -v)"
 echo "cpus online: $(cat /sys/devices/system/cpu/online)   mem: $(awk '/MemTotal/ {print $2, $3}' /proc/meminfo)"
 echo
 echo "== config (y built in, m module, n off, - not in this config)"
-echo "-- L0 verified/immutable root, boot integrity"
-opts L0 BLK_DEV_DM DM_INIT DM_VERITY DM_VERITY_FEC DM_VERITY_VERIFY_ROOTHASH_SIG \
+echo "-- verified/immutable root, boot integrity"
+opts ROOT BLK_DEV_DM DM_INIT DM_VERITY DM_VERITY_FEC DM_VERITY_VERIFY_ROOTHASH_SIG \
 	SQUASHFS SQUASHFS_ZSTD SQUASHFS_XZ EROFS_FS FS_VERITY FS_VERITY_BUILTIN_SIGNATURES \
 	IMA IMA_APPRAISE EVM INTEGRITY_SIGNATURE MODULES MODULE_SIG MODULE_SIG_FORCE \
 	SECURITY_LOCKDOWN_LSM DEVMEM STRICT_DEVMEM IO_STRICT_DEVMEM KEXEC
-echo "-- L1 snapshot / rollback / self-heal / supervision"
-opts L1 OVERLAY_FS BTRFS_FS F2FS_FS DM_SNAPSHOT DM_THIN_PROVISIONING \
+echo "-- snapshot / rollback / recovery / supervision"
+opts HEAL OVERLAY_FS BTRFS_FS F2FS_FS DM_SNAPSHOT DM_THIN_PROVISIONING \
 	FANOTIFY FANOTIFY_ACCESS_PERMISSIONS INOTIFY_USER WATCHDOG QCOM_WDT PSTORE PSTORE_RAM
-echo "-- L2 telemetry (eBPF, audit, process events)"
-opts L2 BPF BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON BPF_JIT_DEFAULT_ON HAVE_EBPF_JIT \
+echo "-- telemetry (eBPF, audit, process events)"
+opts TELEM BPF BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON BPF_JIT_DEFAULT_ON HAVE_EBPF_JIT \
 	BPF_UNPRIV_DEFAULT_OFF BPF_EVENTS BPF_LSM CGROUP_BPF DEBUG_INFO DEBUG_INFO_BTF \
 	PERF_EVENTS KPROBES KPROBE_EVENTS UPROBES UPROBE_EVENTS FTRACE FTRACE_SYSCALLS \
 	DYNAMIC_FTRACE DYNAMIC_FTRACE_WITH_DIRECT_CALLS FUNCTION_TRACER \
 	AUDIT AUDITSYSCALL CONNECTOR PROC_EVENTS TASKSTATS TASK_DELAY_ACCT PSI \
 	NET_CLS_BPF NET_ACT_BPF
-echo "-- L3 network defense"
-opts L3 NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_NETDEV \
+echo "-- network filtering"
+opts NET NETFILTER NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_NETDEV \
 	NFT_CT NFT_LOG NFT_LIMIT NFT_REJECT NFT_NAT NFT_MASQ NFT_SOCKET NFT_FIB_INET NFT_QUEUE \
 	NF_CONNTRACK NF_CT_NETLINK NETFILTER_NETLINK_LOG NETFILTER_NETLINK_QUEUE \
 	NETFILTER_XT_MATCH_OWNER NETFILTER_XT_MATCH_CGROUP IP_NF_IPTABLES IP6_NF_IPTABLES \
 	WIREGUARD TUN CGROUP_NET_CLASSID SOCK_CGROUP_DATA
-echo "-- L4 sandboxing / least privilege"
-opts L4 SECCOMP SECCOMP_FILTER NAMESPACES USER_NS PID_NS NET_NS UTS_NS IPC_NS \
+echo "-- sandboxing / least privilege"
+opts SANDBX SECCOMP SECCOMP_FILTER NAMESPACES USER_NS PID_NS NET_NS UTS_NS IPC_NS \
 	CGROUPS MEMCG CGROUP_PIDS CGROUP_DEVICE CGROUP_FREEZER \
 	SECURITY SECURITY_NETWORK SECURITY_PATH SECURITY_APPARMOR SECURITY_SELINUX \
 	SECURITY_LANDLOCK SECURITY_YAMA SECURITY_SAFESETID LSM
-echo "-- L5 data at rest / secure storage"
-opts L5 DM_CRYPT CRYPTO_XTS CRYPTO_AES CRYPTO_AES_ARM CRYPTO_AES_ARM_BS CRYPTO_ADIANTUM \
+echo "-- data at rest / secure storage"
+opts CRYPT DM_CRYPT CRYPTO_XTS CRYPTO_AES CRYPTO_AES_ARM CRYPTO_AES_ARM_BS CRYPTO_ADIANTUM \
 	CRYPTO_CHACHA20_NEON CRYPTO_NHPOLY1305_NEON CRYPTO_GCM CRYPTO_SHA256_ARM CRYPTO_SHA512_ARM \
 	CRYPTO_USER_API_HASH CRYPTO_USER_API_SKCIPHER CRYPTO_USER_API_AEAD \
 	CRYPTO_DEV_QCE CRYPTO_DEV_QCOM_RNG HW_RANDOM \
@@ -116,10 +116,10 @@ done
 
 echo
 echo "== eBPF probe (load-only, nothing attached)"
-if command -v python3 >/dev/null && [ -f "$HERE/regenx-bpf-probe.py" ]; then
-	python3 -I "$HERE/regenx-bpf-probe.py" 2>&1 | sed 's/^/  /'
+if command -v python3 >/dev/null && [ -f "$HERE/bpf-probe.py" ]; then
+	python3 -I "$HERE/bpf-probe.py" 2>&1 | sed 's/^/  /'
 else
-	echo "  skipped: python3 or regenx-bpf-probe.py missing"
+	echo "  skipped: python3 or bpf-probe.py missing"
 fi
 } 2>&1 | tee "$OUT"
 echo "report: $OUT"

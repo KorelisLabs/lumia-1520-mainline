@@ -230,7 +230,7 @@ extract_module() {	# extract_module <apk> <destdir> -> echoes the codec module's
 	( cd "$_w" && tar -xzf "$2" 2>/dev/null )
 	#
 	# The module directory is the kernel release, which is KVER plus any
-	# CONFIG_LOCALVERSION (r211 on: 6.16.12-regenx), so take it from the
+	# CONFIG_LOCALVERSION (r211 on: a suffix, now 6.16.12-lumia), so take it from the
 	# package rather than assuming KVER. Exactly one must exist.
 	#
 	set -- "$_w"/usr/lib/modules/*/kernel
@@ -457,7 +457,7 @@ print(d[64:576].rstrip(b'\0').decode())
 	# ramoops: lk2nd.pass-ramoops already adds a reserved DT node at the end of
 	# lk's scratch area, laid out the way lk1st's "fastboot oem ramoops" reads it.
 	# The old ramoops.* module params override that node with a region 256 KiB
-	# higher, whose console zone is unreserved RAM (docs/regenx-kernel-features.md,
+	# higher, whose console zone is unreserved RAM (docs/kernel-features.md,
 	# "ramoops"). Drop them even if an older device package still carries them.
 	NEW=$(printf ' %s ' "$NEW" | sed -E 's/ ramoops\.[a-z_]+=[^ ]*//g; s/  +/ /g;
 		s/^ //; s/ $//')

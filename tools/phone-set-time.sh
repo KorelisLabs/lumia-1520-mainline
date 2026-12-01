@@ -7,7 +7,7 @@
 # save it in timesyncd's clock file, which systemd-timesyncd uses at the
 # next boot so the clock at least never goes backwards.
 # Standalone time (no PC) has to come from the network: NITZ from the modem
-# or NTP over Wi-Fi/cellular. See docs/regenx-kernel-features.md.
+# or NTP over Wi-Fi/cellular. See docs/kernel-features.md.
 #
 # Usage: tools/phone-set-time.sh [ssh-host]   (default: lumia)
 set -eu

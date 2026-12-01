@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""eBPF capability probe for RegenX-AE telemetry -- docs/regenx-kernel-features.md.
+"""eBPF capability probe -- docs/kernel-features.md.
 
-Answers the concept doc's [Open] question "which eBPF features does the armv7
+Answers "which eBPF features does the armv7
 kernel support" by trying, through the raw bpf(2) syscall:
   - creating the map types a telemetry backend uses (hash, array, LRU, per-CPU,
     perf event array, ring buffer);

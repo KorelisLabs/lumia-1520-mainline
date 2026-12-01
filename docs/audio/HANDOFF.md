@@ -1661,7 +1661,7 @@ exists on one machine only.
 
 ## Standing constraints
 
-- Public repo: **no RegenX branding, no private substrate content.** Ordinary
+- Public repo: **generic port only, no private-project branding or content.** Ordinary
   upstream-style kernel work only.
 - Never redistribute Nokia/Microsoft firmware blobs or ACPI dumps — extraction
   instructions and hashes only.

@@ -33,8 +33,8 @@ work.
   then `sudo -E apk ...`. busybox `wget` cannot tunnel HTTPS through a proxy;
   apk, curl and Python can.
 - The phone's sshd has `AllowTcpForwarding no` (Alpine default). The
-  dev-only drop-in `tools/regenx/sshd_config.d/60-regenx-dev-tunnel.conf`
-  (installed as `/etc/ssh/sshd_config.d/60-regenx-dev-tunnel.conf`, 0600)
+  dev-only drop-in `tools/rootfs/sshd_config.d/60-dev-usb-tunnel.conf`
+  (installed as `/etc/ssh/sshd_config.d/60-dev-usb-tunnel.conf`, 0600)
   allows only a remote forward to `127.0.0.1:3128`, only for user `user`
   connecting from the PC's USB address `172.16.42.2`. Checked with
   `sshd.pam -T -C ...`: other addresses and root still get
