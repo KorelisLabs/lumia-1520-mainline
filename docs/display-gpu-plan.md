@@ -319,6 +319,49 @@ terminated (proves isolation). Known risk: the PRO-AA reboot.
 4. Blank/unblank and a second kmscube run (the GDSC collapses between runs,
    so this exercises the context-bank restore).
 
+### r216 first boot (2026-12-02): frozen ~45 s in
+
+- Verbose-console image, no `allow_vram_carveout`. The IOMMU probed
+  (`qcom-iommu-ctx fdb18000.iommu-ctx: found asid 0`, `@fdb19000 asid 1`,
+  `fdb00000.gpu: Adding to iommu group 0`) and the GPU bound **without**
+  "No memory protection" — the IOMMU path itself came up. The GPU never ran
+  (the fbdev client's microcode load failed in the initramfs, as on r215).
+- Then the boot slowed and froze: the journal on disk stops ~45 s after
+  the kernel started; no SSH, no USB device at all. At 368 s the console
+  showed hung-task reports: systemd-journal and plymouthd stuck in ext4
+  writes (eMMC I/O stopped); rmtfs, starting the modem
+  (`q6v5_load` → `qcom_scm_ssd_parse_md` → `qcom_scm_clk_disable`), stuck
+  on the clock prepare lock, held by a deferred-probe kworker that was
+  itself stuck in `clk_smd_rpm_prepare` → `qcom_rpm_smd_write` on the RPM
+  channel mutex. Nothing in the saved log after the probe.
+- Reading: one CPU stalled for good. That freezes whatever task held the
+  RPM mutex, and the interrupts the eMMC and RPM acks need; everything else
+  piles up behind it. The suspect in the new code: `qcom_iommu_fault` reads
+  the context bank's FSR unconditionally, but these instances gate their
+  clocks (and collapse with the Oxili GDSC) while runtime suspended, and a
+  read from an unclocked MMSS block stalls the CPU on the bus with
+  interrupts off. r215 had no handler on SPI 241, so it was immune.
+- Recovery without a rebuild: r216's kernel with its DTB edited (GPU
+  `iommus` removed, IOMMU node disabled) plus `msm.allow_vram_carveout=1`
+  — boots normally (SSH at ~88 s). The r216 config is therefore fine; the
+  freeze needs the IOMMU active. r215's kernel must not be booted over the
+  r216 module tree: `ARM_DMA_USE_IOMMU` changes `struct dev_archdata`, so
+  `struct device` layouts differ.
+
+## r217: fault handler guard (staged 2026-12-02)
+
+- **Patch 0016**: `qcom_iommu_fault` touches the hardware only while the
+  instance is runtime active (`pm_runtime_get_if_active`); otherwise it logs
+  `fault IRQ while the IOMMU is suspended, ignored` (ratelimited) and
+  returns `IRQ_NONE`, so a stuck line ends in the kernel's
+  `irq 241: nobody cared` instead of a frozen CPU. Either message proves the
+  diagnosis. msm8916-style (TZ-managed) instances are unchanged.
+  Compile-tested at W=1; dry-runs on top of 0015.
+- Kernel pkgrel 217; config unchanged from r216, so the installed r216
+  module tree stays valid.
+- If r217 still freezes: boot it with `loglevel=5` (warnings only on the
+  console, so the first RCU-stall / lockup report stays on screen).
+
 **Test plan (r215):** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
 lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
 (first open loads the microcode; `kmscube` once installed) and look for

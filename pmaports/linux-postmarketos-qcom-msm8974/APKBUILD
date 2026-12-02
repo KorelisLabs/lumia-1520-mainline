@@ -2,7 +2,7 @@ maintainer="Luca Weiss <luca@lucaweiss.eu>"
 _flavor="postmarketos-qcom-msm8974"
 pkgname=linux-$_flavor
 pkgver=6.16.12
-pkgrel=216
+pkgrel=217
 pkgdesc="Mainline Kernel fork for MSM8974 devices"
 arch="armv7"
 _carch="arm"
@@ -50,6 +50,7 @@ source="
 	0012-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch
 	0014-drm-panel-add-nokia-rm940-panel.patch
 	0015-iommu-qcom_iommu-backport-msm8974-gpu-iommu.patch
+	0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 "
 builddir="$srcdir/linux-${_tag#v}"
 
@@ -110,4 +111,5 @@ f5bcd0328906230fc6af72ce2b1e6f713ff978bbc2146871b3cfb2f0ed63f9ca74e889899039e7d6
 7431f71a15a994b0084b9df94014c11021fd7d94685797041826e8c865e9be3c0c9730cb993c914d85de41c595a429613301db4ef3055d143abe10f028960c3e  0012-crypto-arm-kcfi-type-ids-for-indirectly-called-neon-asm.patch
 8e8ab32ce8ac20beac44514519c8698571135a0fc5ebfc935dafabbb7da038728fb08abc20b766234afa6f700d84711cb801c3b6d72fa149426c902be89d93e4  0014-drm-panel-add-nokia-rm940-panel.patch
 cefab415368604055ada375f55572e5ec6b353eddeb68bd63fa57c57ada1176fde13ba310c9af4a5d4a9a59edfbadf5cbef028bf68c409c672f9198440440cd4  0015-iommu-qcom_iommu-backport-msm8974-gpu-iommu.patch
+159d1a72c7a399f8eb4886bf0d319d81eca00dc6a6e99a700c808ea840d3f51b839d7961c7d35282791153f7d5b9e4e330269901b58ba83042b35d503706b4dc  0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 "

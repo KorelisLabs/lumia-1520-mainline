@@ -1,0 +1,65 @@
+From: Korelis Labs <info@korelislabs.com>
+Subject: [PATCH] iommu: qcom_iommu: do not read a suspended instance from the fault handler
+
+The MSM8974 instances sit in MMSS power domains and gate their clocks
+while runtime suspended, but the context fault handler reads FSR
+unconditionally. If the (shared, level) fault line is asserted while the
+instance is suspended -- e.g. as its power domain collapses -- the read
+of an unclocked context bank stalls the CPU on the bus with interrupts
+off: on the Lumia 1520 (r216) the boot froze ~45 s in, with eMMC I/O, the
+RPM channel and the clock framework all blocked behind the stuck CPU.
+
+Only touch the hardware while the instance is runtime active; otherwise
+log (ratelimited) and return IRQ_NONE, leaving a stuck line to the
+spurious-IRQ detector. Instances without a per-instance config (msm8916,
+TZ-managed) are unchanged.
+
+See docs/display-gpu-plan.md, "r216 first boot".
+
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-02 18:50:01.371602090 -0500
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-02 18:50:01.404359095 -0500
+@@ -269,13 +269,29 @@
+ static irqreturn_t qcom_iommu_fault(int irq, void *dev)
+ {
+ 	struct qcom_iommu_ctx *ctx = dev;
++	struct device *iommu_dev = ctx->dev->parent;
++	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(iommu_dev);
++	irqreturn_t ret = IRQ_NONE;
+ 	u32 fsr, fsynr;
+ 	u64 iova;
+ 
++	/*
++	 * Instances with a per-instance config sit in a power domain and
++	 * have their clocks gated while runtime suspended. Reading a context
++	 * bank then stalls the CPU on the bus with interrupts off, so only
++	 * touch the hardware while the instance is active; a line asserted
++	 * by a collapsed instance is left to the spurious-IRQ detector.
++	 */
++	if (qcom_iommu->cfg && pm_runtime_get_if_active(iommu_dev) <= 0) {
++		dev_warn_ratelimited(ctx->dev,
++				     "fault IRQ while the IOMMU is suspended, ignored\n");
++		return IRQ_NONE;
++	}
++
+ 	fsr = iommu_readl(ctx, ARM_SMMU_CB_FSR);
+ 
+ 	if (!(fsr & ARM_SMMU_CB_FSR_FAULT))
+-		return IRQ_NONE;
++		goto out;
+ 
+ 	fsynr = iommu_readl(ctx, ARM_SMMU_CB_FSYNR0);
+ 	iova = iommu_readq(ctx, ARM_SMMU_CB_FAR);
+@@ -289,8 +305,11 @@
+ 
+ 	iommu_writel(ctx, ARM_SMMU_CB_FSR, fsr);
+ 	iommu_writel(ctx, ARM_SMMU_CB_RESUME, ARM_SMMU_RESUME_TERMINATE);
+-
+-	return IRQ_HANDLED;
++	ret = IRQ_HANDLED;
++out:
++	if (qcom_iommu->cfg)
++		pm_runtime_put(iommu_dev);
++	return ret;
+ }
+ 
+ static void qcom_iommu_bfb_setup(struct qcom_iommu_dev *qcom_iommu)
