@@ -1,0 +1,92 @@
+# Display (MDP5/DSI) and GPU (Adreno 330): scoping and plan (2026-12-01)
+
+Today the screen runs on `simpledrm`: the UEFI leaves the panel on and MDP5
+scanning out a framebuffer at `0x00400000`, and Linux only writes pixels into
+it. Linux cannot put the panel to sleep (only the PM8941 WLED backlight can go
+off), and the Adreno 330 is unused, so every pixel is drawn by the CPU.
+This page collects what is known before any build. Everything here was read,
+nothing was changed.
+
+Sources: [ACPI] the phone's DSDT (`GPU0`: the `_ROM` panel configuration,
+`_CRS`, and its PEP power states) — analysis only, never committed;
+[LIVE] r213 on the phone, read-only (`tools/mmio-read.py`, debugfs);
+[KSRC] linux 6.16.12-msm8974.
+
+## The panel
+
+[ACPI] Codename "Smokey": 1080x1920, 24 bpp, 60 Hz, MIPI DSI on 4 lanes,
+virtual channel 0. Active area 75 x 132 mm. Timings: hfp 16, hbp 10,
+hsync 26, vfp 0, vbp 0, vsync 2; reported pixel clock 65.6 MHz. Tearing-effect
+signal on a dedicated pin; Windows leaves the TE check off.
+
+**Command mode**, confirmed on the running phone [LIVE]:
+- `DSI0_CTRL` = `0x1f5`: enabled, CMD_MODE_EN, lanes 0-3, clock enabled.
+- MDP5 `CTL0` top = `0x00020020`: command mode, output to interface 1 (DSI0);
+  `DISP_INTF_SEL` = `0x100` (interface 1 is DSI). Every INTF timing engine
+  and ping-pong tear check reads 0, as expected in command mode.
+- `DSI0_CMD_CFG0` = `0x00100008` (RGB888), `CMD_CFG1` = `0x00013c2c`
+  (write_memory_start `0x2c`, continue `0x3c`).
+
+Init sequence [ACPI] (present in the panel configuration but commented out:
+Windows relies on the UEFI having switched the panel on): exit sleep `0x11`,
+wait 120 ms, `0x36 = 0xd4` (address mode), `0x53 = 0x2c` (display control),
+`0x51 = 0x32` (brightness), `0x55 = 0x03` (CABC), display on `0x29`.
+Off sequence: `0x10` (enter sleep), wait 120 ms, `0x28` (display off),
+`0x53 = 0x00`, `0x51 = 0x00`. Reset: hold 10 ms.
+
+Open: whether the UEFI sends more than this (manufacturer registers). If the
+short sequence leaves the panel dark, the next source is the UEFI's own
+display driver, read from the `UEFI` partition (read-only, analysis only).
+
+## Power, reset, TE
+
+| Signal | Source | State now [LIVE] |
+|---|---|---|
+| PM8941 **L2**, 1.2 V, 4.16 mA | [ACPI] GPU0 power state D0 | on, 1.2 V (our DT) |
+| PM8941 **L12**, 1.8 V, 13 mA | [ACPI] same | on, fixed 1.8 V, always-on (our DT) |
+| **PM8941 GPIO19** = panel reset | [ACPI] GPU0 `_CRS`: `\_SB.PM01` pin `0x690` (pin = `0x5F8 + 8n`, decoding from `docs/audio/r191-visa-amp-mapping.md`) | output **high** (reset released) |
+| **TLMM GPIO12** = TE | [ACPI] the PEP muxes GPIO12 when the display is on; on msm8974 GPIO12 function 1 is `mdp_vsync` | input, function 0 (the UEFI does not use TE) |
+
+The supplies are already at Windows' voltages and constrained to them in our
+DT, so the bring-up changes no voltage. Panel commands are standard DCS.
+
+## Display controller and GPU in mainline
+
+- [LIVE] `MDP_HW_VERSION` = `0x10020000` (MDP5 rev 2, mainline's
+  `msm8x74v2_config`); `DSI0` version `0x10010000` (6G v1.1).
+- [KSRC] `qcom-msm8974.dtsi` has `mdss`, `mdp`, `mdss_dsi0`, `mdss_dsi0_phy`
+  (28 nm HPM), `gpu` (`qcom,adreno-330.1`) and OCMEM, all disabled by default.
+  Six msm8974 boards in this tree enable MDSS and the GPU (Nexus 5,
+  Galaxy S4, Xperia Z3 / Z3 Compact, Fairphone 2, OnePlus One).
+- **No IOMMU** is used for MDP or GPU on msm8974 in mainline
+  (`// iommus = <&gpu_iommu 0>`): buffers come from a contiguous carveout
+  (`msm.vram=`; one 1080x1920x32 frame is 7.9 MiB, so the 16 MiB default is
+  too small for double buffering).
+- Kernel config already has `DRM_MSM`, `DRM_MSM_MDP5`, `DRM_MSM_DSI`,
+  `DRM_MSM_DSI_28NM_PHY`, `QCOM_OCMEM`, `DRM_MIPI_DSI` (all `=y`).
+- Userspace: Mesa 26.1.1 on the phone already includes freedreno
+  (`msm_dri.so`). Missing: the GPU microcode `qcom/a330_pm4.fw` and
+  `qcom/a330_pfp.fw` (linux-firmware, redistributable; Alpine only ships them
+  inside `linux-firmware-qcom`, 210 MiB installed).
+- The A330 keeps its GMEM in OCMEM, which mainline locks through SCM calls
+  (`qcom_scm_ocmem_lock`, `restore_sec_cfg`). Legacy SCM calls and PAS work on
+  this firmware (`docs/trustzone-quirks.md`); the OCMEM calls are untested.
+
+## Plan
+
+1. **Display (screen sleep, real DRM).** DT: enable `mdss`/`mdp`/`dsi0`/
+   `dsi0_phy` with L2 and L12, a panel node (reset = PM8941 GPIO19 active low,
+   TE = GPIO12 `mdp_vsync`), WLED as the panel's backlight; `msm.vram=64M`.
+   A small `panel-nokia-rm940` (or "Smokey") DSI driver with the sequences
+   above. Check: msm takes over from simpledrm, the panel re-initialises,
+   picture correct (orientation from `0x36 = 0xd4`), DPMS off/on puts the
+   panel to sleep and wakes it.
+2. **GPU.** Enable `gpu`, install the two a330 microcode files, confirm OCMEM
+   allocation (the SCM calls), then `kmscube` and a GL benchmark on freedreno.
+3. **UI on top**: Phosh (or the chosen shell) on the GPU; boot splash.
+
+Risks: the short init sequence may not be enough (then: UEFI driver
+analysis); the OCMEM SCM calls may be refused by this TrustZone (then: GPU
+blocked until a workaround, display unaffected — steps 1 and 2 are
+independent). Failure modes are a dark screen with USB SSH still up; r213
+stays the rollback. No step changes a voltage.
