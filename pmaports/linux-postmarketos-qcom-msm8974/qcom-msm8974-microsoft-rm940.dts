@@ -21,11 +21,16 @@
 			height = <1920>;
 			stride = <(1080 * 4)>;
 			format = "a8r8g8b8";
+			/*
+			 * No MDSS_BYTE0_CLK / MDSS_PCLK0_CLK (r215): their parent
+			 * is the DSI PLL, which is not registered when simpledrm
+			 * probes, so enabling them WARNs "stuck at 'off'" and
+			 * fails with -EBUSY. clk_ignore_unused keeps them running
+			 * until msm takes over.
+			 */
 			clocks = <&mmcc MDSS_AHB_CLK>,
 				 <&mmcc MDSS_AXI_CLK>,
-				 <&mmcc MDSS_BYTE0_CLK>,
 				 <&mmcc MDSS_MDP_CLK>,
-				 <&mmcc MDSS_PCLK0_CLK>,
 				 <&mmcc MDSS_VSYNC_CLK>;
 			power-domains = <&mmcc MDSS_GDSC>;
 		};
@@ -1055,6 +1060,17 @@
 	status = "okay";
 
 	vddio-supply = <&pm8941_l12>;
+};
+
+/*
+ * Adreno 330 (r215). No IOMMU on msm8974 in mainline: buffers come from the
+ * msm.vram carveout. GMEM is 1 MiB of OCMEM, locked for graphics through
+ * TrustZone (qcom_scm_ocmem_lock), untested on this firmware. If the lock is
+ * refused the whole msm bind fails and simpledrm keeps the console.
+ * Microcode: qcom/a330_pm4.fw + qcom/a330_pfp.fw from linux-firmware.
+ */
+&gpu {
+	status = "okay";
 };
 
 &tlmm {

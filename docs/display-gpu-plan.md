@@ -158,3 +158,29 @@ Open (cosmetic or later):
   those two clocks from the node.
 - `sys_imageblit/sys_fillrect: framebuffer is not in virtual address space`:
   a once-only fbdev notice; drawing works.
+
+## r215 "gpu": staged (2026-12-02)
+
+- DT: `&gpu { status = "okay"; }` (as the Nexus 5, FP2 and the other
+  msm8974 boards do). The compiled node is `gpu@fdb00000`,
+  `qcom,adreno-330.1`, `sram` pointing at OCMEM. `simple-framebuffer` drops
+  `MDSS_BYTE0_CLK` and `MDSS_PCLK0_CLK` (the r214 WARNs).
+- Kernel pkgrel 215; config unchanged, so the r214 module tree
+  (`6.16.12-lumia`) stays valid.
+- Microcode on the phone, by hand for now (no package owns them yet):
+  `/lib/firmware/qcom/a330_pm4.fw` (9220 bytes, sha256 `2057bff3…b000`) and
+  `a330_pfp.fw` (2212 bytes, `e4ee76b2…b5de`), from the linux-firmware
+  repository (GitLab mirror). The kernel loads them on the first open of the
+  DRM device, not at boot, so the initramfs does not need them.
+- What happens at boot [KSRC]: `adreno_bind` → `a3xx_gpu_init` →
+  `ocmem_allocate(1 MiB)`, which calls `qcom_scm_ocmem_lock` when TrustZone
+  reports the call available (otherwise it programs the GFX MPU registers
+  directly). A refused lock logs `could not lock` and fails the GPU init, and
+  because the GPU is a component of the msm bind, the whole msm driver then
+  fails and simpledrm keeps the console (the r213 state). r214 is the
+  rollback.
+
+**Test plan:** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
+lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
+(first open loads the microcode; `kmscube` once installed) and look for
+`a3xx` hang or `CP` errors.
