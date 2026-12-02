@@ -233,6 +233,44 @@ Open (cosmetic or later):
   `/dev/dri/renderD128` is mode 0666. Acceptable on the dev phone only; the
   GPU IOMMU comes next.
 
+## GPU IOMMU: scoping (2026-12-02)
+
+[ACPI] Windows drives the GPU's SMMU itself (`\_SB.MMU3`, `_HID` QCOM2400,
+GUID `9833c712-...`): registers `0xFDB10000`, length `0xB000`; interrupts
+SPI 38 (global) and SPI 240/241/242; two context entries (`CTX1`/`CTX2`)
+and per-context stream-to-context tables (`S2C1`/`S2C2`), i.e. the OS, not
+TrustZone, programs the stream mapping. `XPUE` = 1. MMU0-MMU4 cover the
+other multimedia SMMUs (MMU4 at `0xFDC84000`).
+
+[KSRC] 6.16.12: `qcom_iommu` (`qcom,msm-iommu-v1`) exists but only for the
+msm8916 family and assumes TrustZone programs the global space
+(`restore_sec_cfg`, secure page-table init) and LPAE page tables. No
+msm8974 IOMMU node exists (`// iommus = <&gpu_iommu 0>`).
+`CONFIG_QCOM_IOMMU`, `ARM_SMMU`, `IOMMU_IO_PGTABLE_LPAE` are all off.
+
+Upstream: Dmitry Baryshkov, "iommu: qcom_iommu: implement support for
+instances on MSM8974", 12 patches, posted 2026-08-09 (linux-arm-msm, thread
+on ratatoskr.run `17388798`; depends on an msm8974 mmcc fix). Per its
+patches: per-instance compatibles (`qcom,msm8974-gpu-iommu`, `-mdp-iommu`,
+`-venus-iommu`); the **GPU IOMMU is OS-managed** (no `qcom,iommu-secure-id`,
+no `restore_sec_cfg`: the driver resets and programs SMR/S2CR/CBAR/sCR0
+itself), matching the Windows tables; **short-descriptor (ARMv7S) page
+tables**, since this SMMU does not walk LPAE; context state restored after
+GDSC power collapse; faults terminate instead of stall. Reported working:
+APQ8074 dragonboard (GPU, kmscube) and Moto X 2014 (MSM8974PRO-AC, display
+and GPU); on MSM8974PRO-AA kmscube rebooted the device (open in the thread;
+suggestions: `GENPD_FLAG_NO_STAY_ON` on the Oxili GDSCs, a manual VDDGFX
+vote). Merge status unconfirmed; based on 7.x, so it needs a backport to
+6.16.12.
+
+Plan: fetch the series and the mmcc fix; backport into the compile-check
+tree and build-check there; enable `QCOM_IOMMU` + `IOMMU_IO_PGTABLE_ARMV7S`;
+DT: the GPU IOMMU node only (MDP stays on the carveout for now: scanout is
+read-only and its IOMMU is TrustZone-secured); `iommus` on the GPU node;
+drop `msm.allow_vram_carveout`. Test: GPU binds without the override,
+kmscube, then a deliberate out-of-range GPU access must fault and be
+terminated (proves isolation). Known risk: the PRO-AA reboot.
+
 **Test plan:** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
 lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
 (first open loads the microcode; `kmscube` once installed) and look for
