@@ -302,9 +302,10 @@ terminated (proves isolation). Known risk: the PRO-AA reboot.
   `msm.allow_vram_carveout`. Costs that remain: GEM is capped at the 128M
   carveout, and dma-buf import from *other* devices is refused (same-device
   sharing between a compositor and its clients is unaffected).
-- Kernel pkgrel 216. **The config changed, so the module tree must come from
-  this build** (`msm.ko` contains the patched `msm_iommu.c`); install it
-  before booting, as for r214.
+- Kernel pkgrel 216. msm and the IOMMU driver are built in, so the fix
+  itself is in the zImage; but the config changed, so install this build's
+  module tree before booting (as for r214) to keep modules and kernel from
+  the same configuration.
 
 **Test plan (r216):**
 1. Boot **without** `msm.allow_vram_carveout`. Expect `qcom-iommu`
