@@ -180,6 +180,59 @@ Open (cosmetic or later):
   fails and simpledrm keeps the console (the r213 state). r214 is the
   rollback.
 
+### r215 first boots (2026-12-02)
+
+- Boot 1 (quiet console): **hung** on the lk2nd screen with a striped bar at
+  the top, no USB. Not reproduced.
+- Boot 2, same image with `ignore_loglevel` and
+  `dyndbg="file ocmem.c +p; ..."`: booted. Findings:
+  - **OCMEM through TrustZone works**: `qcom_scm: convention: smc legacy`,
+    `ocmem: configuring scm` (restore_sec_cfg), then `using 1024K of OCMEM at
+    0x00000000 for client 0` — the SCM lock was accepted.
+  - The GPU stops at `a3xx_gpu_init: No memory protection without IOMMU`
+    (-ENXIO): mainline refuses an A3xx without an IOMMU unless
+    `msm.allow_vram_carveout=1`. msm8974's GPU IOMMU node is commented out
+    in mainline (`// iommus = <&gpu_iommu 0>`).
+  - As predicted, the failed GPU bind takes the whole msm bind down
+    (`adev bind failed: -6`, `panel-nokia-rm940: Failed to attach to DSI
+    host: -6`) and simpledrm keeps the console (`card0-Unknown-1`).
+  - Also: `Couldn't initialize GPU devfreq` (no OPP table; fixed clock).
+  - Boot 1's hang most likely sits on this failure/unwind path (msm teardown
+    or the OCMEM unlock after the GPU init fails); it disappears once the
+    bind succeeds, but note it.
+- The choice: `msm.allow_vram_carveout=1` (GPU works, but GPU command
+  streams can reach all physical memory — no isolation between GPU users and
+  the kernel) versus bringing up the GPU IOMMU (`qcom_iommu`,
+  `qcom,msm-iommu-v1`, which needs a TrustZone secure page-table init call,
+  untested here like OCMEM was).
+
+### r215 + `msm.allow_vram_carveout=1` (dev test only): GPU PASS
+
+- Boot 3 (quiet console, cmdline patched with `tools/patch-cmdline.py`):
+  booted. `bound fdb00000.gpu (ops a3xx_ops)`, OCMEM locked again, msm
+  takes over as on r214, `/dev/dri/renderD128` appears.
+- The fbdev client opens the GPU at 18.7 s, before the rootfs is mounted:
+  `failed to load a330_pm4.fw` (-2). Harmless: the next open retries and
+  logs `loaded qcom/a330_pm4.fw` / `a330_pfp.fw`.
+- `kmscube -D /dev/dri/card1`: freedreno **FD330, OpenGL ES 3.0, Mesa
+  26.1.1**; 30 s of rendering, no GPU fault or hang, zero `pp done`
+  timeouts. Seen on the phone: two flickers (the panel re-initialised on the
+  modeset when kmscube takes the screen), then a clean, colourful,
+  spinning cube. Note: over ssh kmscube exits at once ("user interrupted!")
+  because it watches stdin; run it as `sleep 40 | timeout -s INT 30 kmscube`.
+- Boot 3 was slow (msm at 18.4 s instead of 3.7 s; SSH after ~90 s): the
+  `tsl2772` light/proximity sensor on I2C bus 2 (0x39) blocked its probe for
+  15.3 s and failed with -110 (timeout), holding up everything probed after
+  it, eMMC included. Not display related; intermittent (r214 and boot 2 did
+  not stall).
+- Also seen: `qcom_icc_rpm_smd_send mas/slv ... error -6` when OCMEM and the
+  GPU cast their interconnect votes (the RPM rejects those nodes), and `GPU
+  devfreq` missing (no OPP table). Both mean the GPU runs at whatever bus and
+  core clocks the firmware left; check performance before tuning.
+- Security note: without an IOMMU the GPU can reach all physical memory, and
+  `/dev/dri/renderD128` is mode 0666. Acceptable on the dev phone only; the
+  GPU IOMMU comes next.
+
 **Test plan:** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
 lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
 (first open loads the microcode; `kmscube` once installed) and look for
