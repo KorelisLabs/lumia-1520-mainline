@@ -125,3 +125,36 @@ to blank briefly and come back with the console. Check `dmesg` for
 (`echo 1 > /sys/class/graphics/fb0/blank`, then `0`) to prove the panel sleeps
 and wakes. Failure is a dark panel with USB SSH still up; r213 is the
 rollback.
+
+## r214 result: PASS (2026-12-02)
+
+Booted with `fastboot boot` (image sha256 `1a72077b…8b44`), module tree
+`6.16.12-lumia` installed beforehand (530 modules).
+
+- `msm` binds MDP5 v1.2 + DSI0 at 3.7 s (`using 128M VRAM carveout`, `no
+  IOMMU, fallback to phys contig buffers`), `fb0` becomes `msmdrmfb`;
+  `card1-DSI-1` connected, 1080x1920. The panel visibly re-initialises (one
+  flicker) and the console comes back **the right way up**: `0x36 = 0xd4` is
+  correct.
+- TE: TLMM GPIO12 in function 1, sampled read-only at the pad: **60 Hz**
+  (30 edges per 250 ms) while the panel is on, 0 while it sleeps, and back
+  at 60 Hz in the first 250 ms after wake.
+- DPMS: `echo 1 > /sys/class/graphics/fb0/blank` takes 0.34 s, the panel
+  goes black with the backlight off (`bl_power` 4, connector `dpms` Off);
+  `echo 0` brings it back in 0.34 s with the console intact. Observed on the
+  phone twice.
+- No panel init errors; USB gadget, SSH and the codec modules load as on r213.
+
+Open (cosmetic or later):
+- `pp done time out, lm=0`: one at the first frame after every enable (the
+  panel is still waking), about five while blanking (frames queued as TE
+  stops). The first wake of the boot also produced a ~10 s burst (about 10
+  per second) with TE healthy afterwards; it did not repeat on the second
+  cycle. Watch for it under a GPU-drawn UI.
+- simpledrm WARNs at boot: `mdss_byte0_clk` / `mdss_pclk0_clk` "status stuck
+  at 'off'" because the `simple-framebuffer` node lists the DSI byte and
+  pixel clocks, whose parent (the DSI PLL) is not registered yet.
+  `clk_ignore_unused` already keeps them running, so the fix is to drop
+  those two clocks from the node.
+- `sys_imageblit/sys_fillrect: framebuffer is not in virtual address space`:
+  a once-only fbdev notice; drawing works.
