@@ -90,3 +90,38 @@ analysis); the OCMEM SCM calls may be refused by this TrustZone (then: GPU
 blocked until a workaround, display unaffected — steps 1 and 2 are
 independent). Failure modes are a dark screen with USB SSH still up; r213
 stays the rollback. No step changes a voltage.
+
+## r214 "display": staged (2026-12-01)
+
+- `patches/0014-drm-panel-add-nokia-rm940-panel.patch`: `panel-nokia-rm940`
+  (`nokia,rm940-panel`), `CONFIG_DRM_PANEL_NOKIA_RM940=y`. 0013 stays reserved
+  for the M6 voice patch. Prepare: reset (10 ms low, 20 ms settle), LPM, the
+  firmware's on-sequence plus `set_tear_on` (MDP5 command mode paces frames
+  on TE), display on. Unprepare: display off, tear off, sleep in, 120 ms,
+  reset held. Flags: non-continuous clock (live `LANE_CTRL` = 0), no EoT
+  (firmware `DSIDisableEoTAfterHSXfer`). `prepare_prev_first` so the DSI host
+  is up before the DCS commands.
+- Link rate: the live DSI PLL runs at VCO 429.9 MHz, byte clock 107.5 MHz,
+  **860 Mbit/s per lane** (pixel 143.3 MHz). The mode is set to exactly 60 Hz
+  (130.5 MHz pixel clock, 783 Mbit/s per lane), just under what the firmware
+  already drives.
+- DT (`qcom-msm8974-microsoft-rm940.dts`): `mdss`, `mdss_dsi0` (vdda L2, vddio
+  L12), `mdss_dsi0_phy` (vddio L12), panel with reset PM8941 GPIO19 active
+  low, WLED backlight, TE pin GPIO12 `mdp_vsync`. `simple-framebuffer` stays
+  for the early console. The DTB compiles against 6.16.12 with all patches.
+- `msm.vram=128M` in deviceinfo (device pkgrel 10), and added by the build
+  script if missing.
+- Kernel pkgrel 214, 16 local checksums OK; the live pmaports tree matches
+  (the live device package keeps its own branding, edited in place).
+- The module release is `6.16.12-lumia` from this build on (the
+  `CONFIG_LOCALVERSION` rename), so the whole module tree must be installed
+  before the first boot, or USB networking and SSH have no modules.
+
+**Test plan:** install the r214 module tree; boot r214 with `fastboot boot`.
+Expect simpledrm to hand over to `msm` (`[drm] Initialized msm`), the panel
+to blank briefly and come back with the console. Check `dmesg` for
+`panel-nokia-rm940`, DSI and `pp done` timeouts; picture orientation
+(`0x36 = 0xd4`); `/sys/class/drm` shows the DSI connector; then DPMS off/on
+(`echo 1 > /sys/class/graphics/fb0/blank`, then `0`) to prove the panel sleeps
+and wakes. Failure is a dark panel with USB SSH still up; r213 is the
+rollback.

@@ -2,7 +2,7 @@ maintainer="Scott <info@korelislabs.com>"
 pkgname=device-nokia-rm940
 pkgdesc="Nokia Lumia 1520"
 pkgver=1
-pkgrel=9
+pkgrel=10
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -56,7 +56,7 @@ package() {
 	ln -s /dev/null "$pkgdir"/etc/systemd/system/sleep-inhibitor.service
 }
 sha512sums="
-467563b0f6eb380d8c300d5e04a21c56b612bd4211d85064f2845a3e30bfd204835a237e1e9c223e2f58dde95263ce37c29303f920e20b4c51f42bd2aa255374  deviceinfo
+e960f147e3c5f46d50444b00e36fee764cc45c3062ad480be7fcf5aeb30306db07678b7d31075f5cd409f6509897236657d0013a1bbc8341aab7d197815045d3  deviceinfo
 c0fe8dbea89e19073ac18f5c9ff5f4131c4441e0ea42bbb7e1f2c99c8b9283b81111f9d7fff981d32c85ad902cb177c965c6b7d2ff9a50748d5bbc58d20b120e  kernel-cmdline.conf
 cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e  modules-initfs
 4a86796324f2f2f1ee4761cc713c0dfc382eb645a534610b30ee14b2a07623d6ecb4ff9eb7bf2bd887c234d64745278c5b585662e4e3c40ac0585e1d7139ab02  lumia-usb-gadget.sh

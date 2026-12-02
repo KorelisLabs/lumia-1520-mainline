@@ -468,6 +468,14 @@ print(d[64:576].rstrip(b'\0').decode())
 	*" lk2nd.pass-ramoops "*) ;;
 	*) die "lk2nd.pass-ramoops is missing from the cmdline" ;;
 	esac
+	# msm.vram: with no IOMMU on msm8974 every MDP5 (and later GPU) buffer
+	# comes from this carveout, and the 16 MiB default holds less than two
+	# 1080x1920 frames (docs/display-gpu-plan.md). Add it if an older device
+	# package lacks it.
+	case " $NEW " in
+	*" msm.vram="*) ;;
+	*) NEW="$NEW msm.vram=128M" ;;
+	esac
 	# The console: quiet unless --debug-console (see the usage above).
 	if [ "$DEBUG_CONSOLE" = "0" ]; then
 		NEW=$(printf ' %s ' "$NEW" | sed 's/ ignore_loglevel / /g; s/ loglevel=[0-9]* / /g;

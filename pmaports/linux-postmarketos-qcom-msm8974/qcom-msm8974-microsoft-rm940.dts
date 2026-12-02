@@ -1008,3 +1008,60 @@
 		};
 	};
 };
+
+/*
+ * Display: MDP5 + DSI0 + the "Smokey" 1080x1920 command-mode panel
+ * (docs/display-gpu-plan.md). Same wiring as the Fairphone 2's msm8974
+ * reference design: reset on PM8941 GPIO19 (active low), TE on GPIO12
+ * (mdp_vsync), DSI supplies L2 (1.2 V) and L12 (1.8 V). The firmware's
+ * power tables list no third ("vdd") rail, so it is left to a dummy.
+ * simple-framebuffer above stays for early console; msm takes over from it.
+ */
+&mdss {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	status = "okay";
+
+	vdda-supply = <&pm8941_l2>;
+	vddio-supply = <&pm8941_l12>;
+
+	panel: panel@0 {
+		reg = <0>;
+		compatible = "nokia,rm940-panel";
+
+		vddio-supply = <&pm8941_l12>;
+		reset-gpios = <&pm8941_gpios 19 GPIO_ACTIVE_LOW>;
+		backlight = <&pm8941_wled>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_te_pin>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+
+	vddio-supply = <&pm8941_l12>;
+};
+
+&tlmm {
+	panel_te_pin: panel-te-state {
+		pins = "gpio12";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};

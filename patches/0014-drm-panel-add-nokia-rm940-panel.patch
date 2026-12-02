@@ -1,0 +1,271 @@
+From: Korelis Labs <info@korelislabs.com>
+Subject: [PATCH] drm/panel: add the Nokia Lumia 1520 (RM-940) DSI panel
+
+A 1080x1920 command-mode MIPI DSI LCD on 4 lanes. The UEFI leaves it on;
+this driver re-initialises it when the MSM display driver takes over and
+puts it to sleep on DPMS off. Sequences and timings from the phone's
+firmware panel description; link setup read from the running DSI block.
+See docs/display-gpu-plan.md.
+
+--- a/drivers/gpu/drm/panel/Kconfig	2026-12-01 19:22:58.833902273 -0500
++++ b/drivers/gpu/drm/panel/Kconfig	2026-12-01 19:22:58.876880791 -0500
+@@ -463,6 +463,15 @@
+ 	  Say Y here if you want to enable support for the panels built
+ 	  around the NewVision NV3052C display controller.
+ 
++config DRM_PANEL_NOKIA_RM940
++	tristate "Nokia Lumia 1520 (RM-940) DSI command mode panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here if you want to enable support for the 1080x1920
++	  command mode MIPI DSI panel of the Nokia Lumia 1520 (RM-940).
++
+ config DRM_PANEL_NOVATEK_NT35510
+ 	tristate "Novatek NT35510 RGB panel driver"
+ 	depends on OF
+--- a/drivers/gpu/drm/panel/Makefile	2026-12-01 19:22:58.834007253 -0500
++++ b/drivers/gpu/drm/panel/Makefile	2026-12-01 19:22:58.877584537 -0500
+@@ -46,6 +46,7 @@
+ obj-$(CONFIG_DRM_PANEL_NEC_NL8048HL11) += panel-nec-nl8048hl11.o
+ obj-$(CONFIG_DRM_PANEL_NEWVISION_NV3051D) += panel-newvision-nv3051d.o
+ obj-$(CONFIG_DRM_PANEL_NEWVISION_NV3052C) += panel-newvision-nv3052c.o
++obj-$(CONFIG_DRM_PANEL_NOKIA_RM940) += panel-nokia-rm940.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35510) += panel-novatek-nt35510.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35560) += panel-novatek-nt35560.o
+ obj-$(CONFIG_DRM_PANEL_NOVATEK_NT35950) += panel-novatek-nt35950.o
+--- a/drivers/gpu/drm/panel/panel-nokia-rm940.c	1969-12-31 19:00:00.000000000 -0500
++++ b/drivers/gpu/drm/panel/panel-nokia-rm940.c	1969-12-31 19:00:00.000000000 -0500
+@@ -0,0 +1,231 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Panel driver for the Nokia Lumia 1520 (RM-940) display: a 1080x1920
++ * command-mode MIPI DSI LCD on 4 lanes, codenamed "Smokey" in the phone's
++ * firmware. The UEFI leaves it switched on; this driver re-initialises it
++ * when the MSM display driver takes over, and puts it to sleep on DPMS off.
++ *
++ * Timings and the DCS sequences come from the panel description the phone's
++ * firmware gives Windows; the link setup (command mode, 4 lanes,
++ * non-continuous clock, ~860 Mbit/s per lane) was read from the DSI
++ * registers while the UEFI-initialised panel was running.
++ * See docs/display-gpu-plan.md in the lumia-1520-mainline repository.
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++struct rm940_panel {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct regulator *vddio;
++	struct gpio_desc *reset_gpio;
++};
++
++static inline struct rm940_panel *to_rm940_panel(struct drm_panel *panel)
++{
++	return container_of(panel, struct rm940_panel, panel);
++}
++
++static void rm940_panel_reset(struct rm940_panel *ctx)
++{
++	/* reset-gpios is active low: 1 = held in reset */
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	usleep_range(10000, 11000);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	usleep_range(20000, 21000);
++}
++
++static int rm940_panel_on(struct rm940_panel *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_ADDRESS_MODE, 0xd4);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x2c);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x32);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x03);
++	/* the MDP5 command-mode path paces frames on the TE line (GPIO12) */
++	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++
++	return dsi_ctx.accum_err;
++}
++
++static void rm940_panel_off(struct rm940_panel *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_dcs_set_tear_off_multi(&dsi_ctx);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++}
++
++static int rm940_panel_prepare(struct drm_panel *panel)
++{
++	struct rm940_panel *ctx = to_rm940_panel(panel);
++	int ret;
++
++	ret = regulator_enable(ctx->vddio);
++	if (ret)
++		return ret;
++
++	rm940_panel_reset(ctx);
++
++	ret = rm940_panel_on(ctx);
++	if (ret < 0) {
++		dev_err(&ctx->dsi->dev, "panel init failed: %d\n", ret);
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		regulator_disable(ctx->vddio);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int rm940_panel_unprepare(struct drm_panel *panel)
++{
++	struct rm940_panel *ctx = to_rm940_panel(panel);
++
++	rm940_panel_off(ctx);
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	regulator_disable(ctx->vddio);
++
++	return 0;
++}
++
++/* 60 Hz: 1132 x 1922 x 60 = 130.5 MHz, 783 Mbit/s per lane at 24 bpp */
++static const struct drm_display_mode rm940_panel_mode = {
++	.clock = (1080 + 16 + 26 + 10) * (1920 + 0 + 2 + 0) * 60 / 1000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 16,
++	.hsync_end = 1080 + 16 + 26,
++	.htotal = 1080 + 16 + 26 + 10,
++	.vdisplay = 1920,
++	.vsync_start = 1920 + 0,
++	.vsync_end = 1920 + 0 + 2,
++	.vtotal = 1920 + 0 + 2 + 0,
++	.width_mm = 75,
++	.height_mm = 132,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
++static int rm940_panel_get_modes(struct drm_panel *panel,
++				 struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, &rm940_panel_mode);
++	if (!mode)
++		return -ENOMEM;
++
++	drm_mode_set_name(mode);
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	drm_mode_probed_add(connector, mode);
++
++	return 1;
++}
++
++static const struct drm_panel_funcs rm940_panel_funcs = {
++	.prepare = rm940_panel_prepare,
++	.unprepare = rm940_panel_unprepare,
++	.get_modes = rm940_panel_get_modes,
++};
++
++static int rm940_panel_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct rm940_panel *ctx;
++	int ret;
++
++	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->vddio = devm_regulator_get(dev, "vddio");
++	if (IS_ERR(ctx->vddio))
++		return dev_err_probe(dev, PTR_ERR(ctx->vddio),
++				     "Failed to get vddio\n");
++
++	/* ASIS: the UEFI left the panel running; do not reset it at probe */
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "Failed to get reset-gpios\n");
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS |
++			  MIPI_DSI_MODE_NO_EOT_PACKET;
++
++	drm_panel_init(&ctx->panel, dev, &rm940_panel_funcs,
++		       DRM_MODE_CONNECTOR_DSI);
++	/* the DSI host must be up before prepare() sends DCS commands */
++	ctx->panel.prepare_prev_first = true;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return dev_err_probe(dev, ret, "Failed to get backlight\n");
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		dev_err(dev, "Failed to attach to DSI host: %d\n", ret);
++		drm_panel_remove(&ctx->panel);
++		return ret;
++	}
++
++	return 0;
++}
++
++static void rm940_panel_remove(struct mipi_dsi_device *dsi)
++{
++	struct rm940_panel *ctx = mipi_dsi_get_drvdata(dsi);
++	int ret;
++
++	ret = mipi_dsi_detach(dsi);
++	if (ret < 0)
++		dev_err(&dsi->dev, "Failed to detach from DSI host: %d\n", ret);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id rm940_panel_of_match[] = {
++	{ .compatible = "nokia,rm940-panel" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, rm940_panel_of_match);
++
++static struct mipi_dsi_driver rm940_panel_driver = {
++	.probe = rm940_panel_probe,
++	.remove = rm940_panel_remove,
++	.driver = {
++		.name = "panel-nokia-rm940",
++		.of_match_table = rm940_panel_of_match,
++	},
++};
++module_mipi_dsi_driver(rm940_panel_driver);
++
++MODULE_DESCRIPTION("DRM driver for the Nokia Lumia 1520 (RM-940) DSI panel");
++MODULE_LICENSE("GPL");
