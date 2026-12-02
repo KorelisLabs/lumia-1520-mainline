@@ -1,0 +1,766 @@
+From: Korelis Labs <info@korelislabs.com>
+Subject: [PATCH] iommu: qcom_iommu: backport MSM8974 instance support + drm/msm ARM32 detach
+
+Backport to 6.16.12 of two upstream series by Dmitry Baryshkov, so the
+Adreno 330 can run behind its own IOMMU instead of the unprotected
+msm.allow_vram_carveout path:
+
+  "iommu: qcom_iommu: implement support for instances on MSM8974"
+  (linux-arm-msm, 2026-08-09), patches 01-11:
+    01 dt-bindings: iommu: qcom,iommu: document the MSM8974 IOMMUs
+    02 iommu: arm-smmu: add global register definitions used by the QSMMU
+    03 iommu: qcom_iommu: extract context bank programming into a helper
+    04 iommu: qcom_iommu: support the short-descriptor pagetable format
+    05 iommu: qcom_iommu: handle the SMMU global register space
+    06 iommu: qcom_iommu: support non-TZ-managed instances
+    07 iommu: qcom_iommu: restore context bank state after power collapse
+    08 iommu: qcom_iommu: halt the micro-MMU while programming context banks
+    09 iommu: qcom_iommu: allow faulting transactions to terminate
+    10 iommu: qcom_iommu: program BFP (prefetch) settings
+    11 iommu: qcom_iommu: add the MSM8974 instances
+  (12, the SoC dtsi, is not taken: the board DT adds the GPU instance only.)
+
+  "Fix GPU and display on ARM32" v2, patch 3/3:
+    drm/msm: detach the ARM DMA mapping before attaching our own domain
+    (Reviewed-by: Konrad Dybcio)
+
+Signed-off-by lines of the originals: Dmitry Baryshkov (addresses as
+published on the list; the archive copy used here redacts them).
+
+Backport notes (6.16.12):
+ - 04: 6.16 keeps the ops-wide pgsize_bitmap in pgtbl_cfg; only the
+   format selection and the 32-bit v7s output size are applied.
+ - 05: 6.16 clears the context FSR at probe without a runtime-PM
+   reference; the clear is skipped for instances with a per-instance
+   config (their power domain may be off), they are reset at first resume.
+ - drm 3/3: the asm/dma-iommu.h include block sits after io-pgtable.h.
+ - Compile-tested at W=1 (qcom_iommu.o, io-pgtable-arm-v7s.o,
+   msm_iommu.o). See docs/display-gpu-plan.md, "r216".
+
+--- a/Documentation/devicetree/bindings/iommu/qcom,iommu.yaml	2026-12-02 17:40:05.829534052 -0500
++++ b/Documentation/devicetree/bindings/iommu/qcom,iommu.yaml	2026-12-02 17:40:56.631700045 -0500
+@@ -30,6 +30,10 @@
+               - qcom,msm8953-iommu
+               - qcom,msm8976-iommu
+           - const: qcom,msm-iommu-v2
++      - enum:
++          - qcom,msm8974-gpu-iommu
++          - qcom,msm8974-mdp-iommu
++          - qcom,msm8974-venus-iommu
+ 
+   clocks:
+     items:
+@@ -46,13 +50,23 @@
+ 
+   reg:
+     maxItems: 1
++    description:
++      For instances using the qcom,msm-iommu-v1/-v2 fallbacks, the
++      optional "SMMU local" register region used for interrupt routing
++      configuration. For instances with per-instance compatibles, the
++      SMMU global register space, used for stream mapping configuration
++      on non-secured instances and for the implementation-defined
++      prefetch registers on all instances.
+ 
+   ranges: true
+ 
+   qcom,iommu-secure-id:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description:
+-      The SCM secure ID of the IOMMU instance.
++      The SCM secure ID of the IOMMU instance. When absent on instances
++      with per-instance compatibles, the instance is not managed by the
++      secure world and the OS programs the whole global register space
++      (stream mapping included) directly.
+ 
+   '#address-cells':
+     const: 1
+--- a/drivers/gpu/drm/msm/msm_iommu.c	2026-12-02 17:40:05.817760072 -0500
++++ b/drivers/gpu/drm/msm/msm_iommu.c	2026-12-02 17:40:56.669127997 -0500
+@@ -6,6 +6,15 @@
+ 
+ #include <linux/adreno-smmu-priv.h>
+ #include <linux/io-pgtable.h>
++
++#if defined(CONFIG_ARM_DMA_USE_IOMMU)
++#include <asm/dma-iommu.h>
++#else
++#define arm_iommu_detach_device(...)	({ })
++#define arm_iommu_release_mapping(...)	({ })
++#define to_dma_iommu_mapping(dev)	NULL
++#endif
++
+ #include "msm_drv.h"
+ #include "msm_mmu.h"
+ 
+@@ -456,6 +465,19 @@
+ 
+ 	atomic_set(&iommu->pagetables, 0);
+ 
++	/*
++	 * ARM32 attaches a DMA mapping domain to every IOMMU-backed device,
++	 * which would make attaching our own domain fail with -EBUSY.
++	 */
++	if (IS_ENABLED(CONFIG_ARM_DMA_USE_IOMMU)) {
++		struct dma_iommu_mapping *mapping = to_dma_iommu_mapping(dev);
++
++		if (mapping) {
++			arm_iommu_detach_device(dev);
++			arm_iommu_release_mapping(mapping);
++		}
++	}
++
+ 	ret = iommu_attach_device(iommu->domain, dev);
+ 	if (ret) {
+ 		iommu_domain_free(domain);
+--- a/drivers/iommu/arm/Kconfig	2026-12-02 17:40:05.807508932 -0500
++++ b/drivers/iommu/arm/Kconfig	2026-12-02 17:40:56.635326675 -0500
+@@ -139,6 +139,7 @@
+ 	select QCOM_SCM
+ 	select IOMMU_API
+ 	select IOMMU_IO_PGTABLE_LPAE
++	select IOMMU_IO_PGTABLE_ARMV7S
+ 	select ARM_DMA_USE_IOMMU
+ 	help
+ 	  Support for IOMMU on certain Qualcomm SoCs.
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.h	2026-12-02 17:40:05.798610600 -0500
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.h	2026-12-02 17:40:56.632908602 -0500
+@@ -26,11 +26,13 @@
+ /* Configuration registers */
+ #define ARM_SMMU_GR0_sCR0		0x0
+ #define ARM_SMMU_sCR0_VMID16EN		BIT(31)
++#define ARM_SMMU_sCR0_SMCFCFG		BIT(21)
+ #define ARM_SMMU_sCR0_BSU		GENMASK(15, 14)
+ #define ARM_SMMU_sCR0_FB		BIT(13)
+ #define ARM_SMMU_sCR0_PTM		BIT(12)
+ #define ARM_SMMU_sCR0_VMIDPNE		BIT(11)
+ #define ARM_SMMU_sCR0_USFCFG		BIT(10)
++#define ARM_SMMU_sCR0_STALLD		BIT(8)
+ #define ARM_SMMU_sCR0_GCFGFIE		BIT(5)
+ #define ARM_SMMU_sCR0_GCFGFRE		BIT(4)
+ #define ARM_SMMU_sCR0_EXIDENABLE	BIT(3)
+@@ -38,6 +40,8 @@
+ #define ARM_SMMU_sCR0_GFRE		BIT(1)
+ #define ARM_SMMU_sCR0_CLIENTPD		BIT(0)
+ 
++#define ARM_SMMU_GR0_sCR2		0x8
++
+ /* Auxiliary Configuration register */
+ #define ARM_SMMU_GR0_sACR		0x10
+ 
+@@ -80,9 +84,13 @@
+ #define ARM_SMMU_ID7_MAJOR		GENMASK(7, 4)
+ #define ARM_SMMU_ID7_MINOR		GENMASK(3, 0)
+ 
++#define ARM_SMMU_GR0_sGFAR		0x40
++
+ #define ARM_SMMU_GR0_sGFSR		0x48
+ #define ARM_SMMU_sGFSR_USF		BIT(1)
+ 
++#define ARM_SMMU_GR0_sGFSRRESTORE	0x4c
++
+ #define ARM_SMMU_GR0_sGFSYNR0		0x50
+ #define ARM_SMMU_GR0_sGFSYNR1		0x54
+ #define ARM_SMMU_GR0_sGFSYNR2		0x58
+@@ -110,12 +118,14 @@
+ 	S2CR_PRIVCFG_UNPRIV,
+ 	S2CR_PRIVCFG_PRIV,
+ };
++#define ARM_SMMU_S2CR_NSCFG		GENMASK(19, 18)
+ #define ARM_SMMU_S2CR_TYPE		GENMASK(17, 16)
+ enum arm_smmu_s2cr_type {
+ 	S2CR_TYPE_TRANS,
+ 	S2CR_TYPE_BYPASS,
+ 	S2CR_TYPE_FAULT,
+ };
++#define ARM_SMMU_S2CR_MEMATTR		GENMASK(15, 12)
+ #define ARM_SMMU_S2CR_EXIDVALID		BIT(10)
+ #define ARM_SMMU_S2CR_CBNDX		GENMASK(7, 0)
+ 
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-02 17:40:05.788863252 -0500
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-02 17:40:56.668937745 -0500
+@@ -34,6 +34,20 @@
+ 
+ #define SMMU_INTR_SEL_NS     0x2000
+ 
++/* GR1 sits one 4K page above GR0 on the msm8974 QSMMU */
++#define QCOM_IOMMU_GR1			0x1000
++
++/* The implementation-defined space sits two 4K pages above GR0 */
++#define QCOM_IOMMU_IMPL_DEF		0x2000
++
++/* Micro-MMU control, at the start of the implementation-defined space */
++#define QCOM_IOMMU_MICRO_MMU_CTRL	(QCOM_IOMMU_IMPL_DEF + 0x000)
++#define MICRO_MMU_CTRL_HALT_REQ		BIT(2)
++#define MICRO_MMU_CTRL_IDLE		BIT(3)
++
++/* Redirect all cacheable requests to the L2 slave port */
++#define QCOM_IOMMU_ACTLR_BPRC		(BIT(28) | BIT(29) | BIT(30))
++
+ enum qcom_iommu_clk {
+ 	CLK_IFACE,
+ 	CLK_BUS,
+@@ -43,17 +57,57 @@
+ 
+ struct qcom_iommu_ctx;
+ 
++struct qcom_iommu_bfb_reg {
++	u32			 offset;
++	u32			 value;
++};
++
++struct qcom_iommu_sid {
++	u8			 cbndx;
++	u8			 sid;
++};
++
++/*
++ * Per-instance configuration for instances whose global register space
++ * is at least partially OS-managed (reg points at the global space and
++ * SMMU_INTR_SEL_NS must not be written). The stream ID map is only used
++ * on non-secured instances.
++ */
++struct qcom_iommu_cfg {
++	enum io_pgtable_fmt		 fmt;
++	/* the walker faults on the AF bit despite it being set */
++	bool				 no_afe;
++	/* context banks lose their state over GDSC power collapse */
++	bool				 ctx_restore;
++	/* the micro-MMU must be halted while its registers are programmed */
++	bool				 halt;
++	/* faulting transactions must terminate rather than stall */
++	bool				 no_stall;
++	const struct qcom_iommu_bfb_reg	*bfb;
++	unsigned int			 num_bfb;
++	const struct qcom_iommu_sid	*sids;	/* one SMR slot per entry */
++	unsigned int			 num_sids;
++};
++
+ struct qcom_iommu_dev {
+ 	/* IOMMU core code handle */
+ 	struct iommu_device	 iommu;
+ 	struct device		*dev;
++	const struct qcom_iommu_cfg *cfg;
+ 	struct clk_bulk_data clks[CLK_NUM];
+ 	void __iomem		*local_base;
++	void __iomem		*global_base;
+ 	u32			 sec_id;
++	bool			 non_secure;
+ 	u8			 max_asid;
+ 	struct qcom_iommu_ctx	*ctxs[];   /* indexed by asid */
+ };
+ 
++static enum io_pgtable_fmt qcom_iommu_pgtbl_fmt(struct qcom_iommu_dev *qcom_iommu)
++{
++	return qcom_iommu->cfg ? qcom_iommu->cfg->fmt : ARM_32_LPAE_S1;
++}
++
+ struct qcom_iommu_ctx {
+ 	struct device		*dev;
+ 	void __iomem		*base;
+@@ -61,6 +115,12 @@
+ 	bool			 secured_ctx;
+ 	u8			 asid;      /* asid and ctx bank # are 1:1 */
+ 	struct iommu_domain	*domain;
++	/* CB state replayed after power collapse on OS-managed instances */
++	u64			 ttbr0;
++	u32			 tcr[2];
++	u32			 mair[2];
++	u32			 contextidr;
++	u32			 sctlr;
+ };
+ 
+ struct qcom_iommu_domain {
+@@ -111,6 +171,26 @@
+ 	return readq_relaxed(ctx->base + reg);
+ }
+ 
++static inline void
++qcom_iommu_gr0_write(struct qcom_iommu_dev *qcom_iommu, unsigned int reg,
++		      u32 val)
++{
++	writel_relaxed(val, qcom_iommu->global_base + reg);
++}
++
++static inline u32
++qcom_iommu_gr0_read(struct qcom_iommu_dev *qcom_iommu, unsigned int reg)
++{
++	return readl_relaxed(qcom_iommu->global_base + reg);
++}
++
++static inline void
++qcom_iommu_gr1_write(struct qcom_iommu_dev *qcom_iommu, unsigned int reg,
++		      u32 val)
++{
++	writel_relaxed(val, qcom_iommu->global_base + QCOM_IOMMU_GR1 + reg);
++}
++
+ static void qcom_iommu_tlb_sync(void *cookie)
+ {
+ 	struct qcom_iommu_domain *qcom_domain = cookie;
+@@ -213,6 +293,156 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++static void qcom_iommu_bfb_setup(struct qcom_iommu_dev *qcom_iommu)
++{
++	const struct qcom_iommu_cfg *cfg = qcom_iommu->cfg;
++	unsigned int i;
++
++	if (!cfg)
++		return;
++
++	/* The BFB registers sit in the implementation-defined space */
++	for (i = 0; i < cfg->num_bfb; i++) {
++		if (WARN_ON_ONCE(cfg->bfb[i].offset >= SZ_4K))
++			continue;
++
++		writel_relaxed(cfg->bfb[i].value,
++			       qcom_iommu->global_base + QCOM_IOMMU_IMPL_DEF +
++			       cfg->bfb[i].offset);
++	}
++}
++
++/*
++ * Reset and configure the global register space of an instance the
++ * secure world does not manage: global fault state, TLB, stream
++ * mapping (SMR/S2CR/CBAR) and the global configuration register.
++ */
++static int qcom_iommu_reset_ns(struct qcom_iommu_dev *qcom_iommu)
++{
++	const struct qcom_iommu_cfg *cfg = qcom_iommu->cfg;
++	unsigned int i, num_smr;
++	u32 reg;
++	int ret;
++
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sACR, 0);
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sCR2, 0);
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sGFAR, 0);
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sGFAR + 4, 0);
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sGFSRRESTORE, 0);
++
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_TLBIALLNSNH, 0);
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sTLBGSYNC, 0);
++	ret = read_poll_timeout(qcom_iommu_gr0_read, reg,
++				!(reg & ARM_SMMU_sTLBGSTATUS_GSACTIVE),
++				0, 5000000, false,
++				qcom_iommu, ARM_SMMU_GR0_sTLBGSTATUS);
++	if (ret) {
++		dev_err(qcom_iommu->dev,
++			"timeout waiting for global TLB SYNC\n");
++		return ret;
++	}
++
++	num_smr = FIELD_GET(ARM_SMMU_ID0_NUMSMRG,
++			    qcom_iommu_gr0_read(qcom_iommu, ARM_SMMU_GR0_ID0));
++	for (i = 0; i < num_smr; i++)
++		qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_SMR(i), 0);
++
++	for (i = 0; i < cfg->num_sids; i++) {
++		const struct qcom_iommu_sid *sid = &cfg->sids[i];
++
++		qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_SMR(i),
++				      ARM_SMMU_SMR_VALID |
++				      FIELD_PREP(ARM_SMMU_SMR_ID, sid->sid));
++		qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_S2CR(i),
++				      FIELD_PREP(ARM_SMMU_S2CR_TYPE, S2CR_TYPE_TRANS) |
++				      FIELD_PREP(ARM_SMMU_S2CR_CBNDX, sid->cbndx) |
++				      FIELD_PREP(ARM_SMMU_S2CR_MEMATTR, 0xa) |
++				      FIELD_PREP(ARM_SMMU_S2CR_NSCFG, 3));
++		qcom_iommu_gr1_write(qcom_iommu,
++				      ARM_SMMU_GR1_CBAR(sid->cbndx),
++				      FIELD_PREP(ARM_SMMU_CBAR_TYPE,
++						 CBAR_TYPE_S1_TRANS_S2_BYPASS) |
++				      FIELD_PREP(ARM_SMMU_CBAR_IRPTNDX, 1) |
++				      FIELD_PREP(ARM_SMMU_CBAR_VMID, 3) |
++				      FIELD_PREP(ARM_SMMU_CBAR_S1_BPSHCFG, 2) |
++				      FIELD_PREP(ARM_SMMU_CBAR_S1_MEMATTR, 0xa));
++	}
++
++	qcom_iommu_gr0_write(qcom_iommu, ARM_SMMU_GR0_sCR0,
++			      ARM_SMMU_sCR0_SMCFCFG | ARM_SMMU_sCR0_USFCFG |
++			      ARM_SMMU_sCR0_STALLD | ARM_SMMU_sCR0_GCFGFIE |
++			      ARM_SMMU_sCR0_GCFGFRE | ARM_SMMU_sCR0_GFIE |
++			      ARM_SMMU_sCR0_GFRE);
++
++	return 0;
++}
++
++/*
++ * Halting the micro-MMU quiesces the translation front-end: it stops new
++ * client transactions being accepted and waits for the outstanding ones to
++ * retire, so that the context bank registers can be reprogrammed without
++ * in-flight traffic racing the change.
++ */
++static void qcom_iommu_halt(struct qcom_iommu_dev *qcom_iommu)
++{
++	void __iomem *reg = qcom_iommu->global_base + QCOM_IOMMU_MICRO_MMU_CTRL;
++	u32 val;
++
++	if (!qcom_iommu->cfg || !qcom_iommu->cfg->halt)
++		return;
++
++	writel_relaxed(readl_relaxed(reg) | MICRO_MMU_CTRL_HALT_REQ, reg);
++
++	if (readl_poll_timeout(reg, val, val & MICRO_MMU_CTRL_IDLE, 0, 100000))
++		dev_err(qcom_iommu->dev, "timeout waiting for micro-MMU halt\n");
++}
++
++static void qcom_iommu_unhalt(struct qcom_iommu_dev *qcom_iommu)
++{
++	void __iomem *reg = qcom_iommu->global_base + QCOM_IOMMU_MICRO_MMU_CTRL;
++
++	if (!qcom_iommu->cfg || !qcom_iommu->cfg->halt)
++		return;
++
++	writel_relaxed(readl_relaxed(reg) & ~MICRO_MMU_CTRL_HALT_REQ, reg);
++}
++
++static void qcom_iommu_program_ctx(struct qcom_iommu_dev *qcom_iommu,
++				   struct qcom_iommu_ctx *ctx)
++{
++	qcom_iommu_halt(qcom_iommu);
++
++	/* Disable context bank before programming */
++	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, 0);
++
++	/* Clear context bank fault address fault status registers */
++	iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
++	iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
++
++	if (qcom_iommu->cfg)
++		iommu_writel(ctx, ARM_SMMU_CB_ACTLR, QCOM_IOMMU_ACTLR_BPRC);
++
++	/* TTBRs */
++	iommu_writeq(ctx, ARM_SMMU_CB_TTBR0, ctx->ttbr0);
++	iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
++
++	/* TCR; the v7s ASID lives in CONTEXTIDR instead of TTBR0 */
++	if (qcom_iommu_pgtbl_fmt(qcom_iommu) == ARM_V7S)
++		iommu_writel(ctx, ARM_SMMU_CB_CONTEXTIDR, ctx->contextidr);
++	else
++		iommu_writel(ctx, ARM_SMMU_CB_TCR2, ctx->tcr[1]);
++	iommu_writel(ctx, ARM_SMMU_CB_TCR, ctx->tcr[0]);
++
++	/* MAIRs (stage-1 only) */
++	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0, ctx->mair[0]);
++	iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1, ctx->mair[1]);
++
++	/* SCTLR */
++	iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->sctlr);
++
++	qcom_iommu_unhalt(qcom_iommu);
++}
++
+ static int qcom_iommu_init_domain(struct iommu_domain *domain,
+ 				  struct qcom_iommu_dev *qcom_iommu,
+ 				  struct device *dev)
+@@ -221,6 +451,7 @@
+ 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+ 	struct io_pgtable_ops *pgtbl_ops;
+ 	struct io_pgtable_cfg pgtbl_cfg;
++	enum io_pgtable_fmt fmt;
+ 	int i, ret = 0;
+ 	u32 reg;
+ 
+@@ -228,10 +459,12 @@
+ 	if (qcom_domain->iommu)
+ 		goto out_unlock;
+ 
++	fmt = qcom_iommu_pgtbl_fmt(qcom_iommu);
++
+ 	pgtbl_cfg = (struct io_pgtable_cfg) {
+ 		.pgsize_bitmap	= qcom_iommu_ops.pgsize_bitmap,
+ 		.ias		= 32,
+-		.oas		= 40,
++		.oas		= fmt == ARM_V7S ? 32 : 40,
+ 		.tlb		= &qcom_flush_ops,
+ 		.iommu_dev	= qcom_iommu->dev,
+ 	};
+@@ -239,7 +472,7 @@
+ 	qcom_domain->iommu = qcom_iommu;
+ 	qcom_domain->fwspec = fwspec;
+ 
+-	pgtbl_ops = alloc_io_pgtable_ops(ARM_32_LPAE_S1, &pgtbl_cfg, qcom_domain);
++	pgtbl_ops = alloc_io_pgtable_ops(fmt, &pgtbl_cfg, qcom_domain);
+ 	if (!pgtbl_ops) {
+ 		dev_err(qcom_iommu->dev, "failed to allocate pagetable ops\n");
+ 		ret = -ENOMEM;
+@@ -254,7 +487,7 @@
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+ 
+-		if (!ctx->secure_init) {
++		if (!qcom_iommu->non_secure && !ctx->secure_init) {
+ 			ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, ctx->asid);
+ 			if (ret) {
+ 				dev_err(qcom_iommu->dev, "secure init failed: %d\n", ret);
+@@ -269,32 +502,23 @@
+ 			continue;
+ 		}
+ 
+-		/* Disable context bank before programming */
+-		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, 0);
+-
+-		/* Clear context bank fault address fault status registers */
+-		iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
+-		iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
+-
+-		/* TTBRs */
+-		iommu_writeq(ctx, ARM_SMMU_CB_TTBR0,
+-				pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
+-				FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid));
+-		iommu_writeq(ctx, ARM_SMMU_CB_TTBR1, 0);
+-
+-		/* TCR */
+-		iommu_writel(ctx, ARM_SMMU_CB_TCR2,
+-				arm_smmu_lpae_tcr2(&pgtbl_cfg));
+-		iommu_writel(ctx, ARM_SMMU_CB_TCR,
+-			     arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE);
+-
+-		/* MAIRs (stage-1 only) */
+-		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0,
+-				pgtbl_cfg.arm_lpae_s1_cfg.mair);
+-		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1,
+-				pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32);
++		if (fmt == ARM_V7S) {
++			ctx->ttbr0 = pgtbl_cfg.arm_v7s_cfg.ttbr;
++			ctx->tcr[0] = pgtbl_cfg.arm_v7s_cfg.tcr;
++			ctx->tcr[1] = 0;
++			/* PRRR/NMRR share the MAIR0/MAIR1 offsets */
++			ctx->mair[0] = pgtbl_cfg.arm_v7s_cfg.prrr;
++			ctx->mair[1] = pgtbl_cfg.arm_v7s_cfg.nmrr;
++			ctx->contextidr = ctx->asid;
++		} else {
++			ctx->ttbr0 = pgtbl_cfg.arm_lpae_s1_cfg.ttbr |
++				     FIELD_PREP(ARM_SMMU_TTBRn_ASID, ctx->asid);
++			ctx->tcr[0] = arm_smmu_lpae_tcr(&pgtbl_cfg) | ARM_SMMU_TCR_EAE;
++			ctx->tcr[1] = arm_smmu_lpae_tcr2(&pgtbl_cfg);
++			ctx->mair[0] = pgtbl_cfg.arm_lpae_s1_cfg.mair;
++			ctx->mair[1] = pgtbl_cfg.arm_lpae_s1_cfg.mair >> 32;
++		}
+ 
+-		/* SCTLR */
+ 		reg = ARM_SMMU_SCTLR_CFIE | ARM_SMMU_SCTLR_CFRE |
+ 		      ARM_SMMU_SCTLR_AFE | ARM_SMMU_SCTLR_TRE |
+ 		      ARM_SMMU_SCTLR_M | ARM_SMMU_SCTLR_S1_ASIDPNE |
+@@ -303,7 +527,15 @@
+ 		if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+ 			reg |= ARM_SMMU_SCTLR_E;
+ 
+-		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, reg);
++		if (qcom_iommu->cfg && qcom_iommu->cfg->no_afe)
++			reg &= ~ARM_SMMU_SCTLR_AFE;
++
++		if (qcom_iommu->cfg && qcom_iommu->cfg->no_stall)
++			reg &= ~ARM_SMMU_SCTLR_CFCFG;
++
++		ctx->sctlr = reg;
++
++		qcom_iommu_program_ctx(qcom_iommu, ctx);
+ 
+ 		ctx->domain = domain;
+ 	}
+@@ -705,9 +937,10 @@
+ 		ctx->secured_ctx = true;
+ 
+ 	/* clear IRQs before registering fault handler, just in case the
+-	 * boot-loader left us a surprise:
++	 * boot-loader left us a surprise.  Instances with a power domain
++	 * may not be accessible yet; they are reset at first resume.
+ 	 */
+-	if (!ctx->secured_ctx)
++	if (!ctx->secured_ctx && !qcom_iommu->cfg)
+ 		iommu_writel(ctx, ARM_SMMU_CB_FSR, iommu_readl(ctx, ARM_SMMU_CB_FSR));
+ 
+ 	ret = devm_request_irq(dev, irq,
+@@ -798,12 +1031,22 @@
+ 		return -ENOMEM;
+ 	qcom_iommu->max_asid = max_asid;
+ 	qcom_iommu->dev = dev;
++	qcom_iommu->cfg = of_device_get_match_data(dev);
+ 
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (res) {
+-		qcom_iommu->local_base = devm_ioremap_resource(dev, res);
+-		if (IS_ERR(qcom_iommu->local_base))
+-			return PTR_ERR(qcom_iommu->local_base);
++		if (qcom_iommu->cfg) {
++			qcom_iommu->global_base = devm_ioremap_resource(dev, res);
++			if (IS_ERR(qcom_iommu->global_base))
++				return PTR_ERR(qcom_iommu->global_base);
++		} else {
++			qcom_iommu->local_base = devm_ioremap_resource(dev, res);
++			if (IS_ERR(qcom_iommu->local_base))
++				return PTR_ERR(qcom_iommu->local_base);
++		}
++	} else if (qcom_iommu->cfg) {
++		return dev_err_probe(dev, -EINVAL,
++				     "missing global register space\n");
+ 	}
+ 
+ 	clk = devm_clk_get(dev, "iface");
+@@ -829,8 +1072,12 @@
+ 
+ 	if (of_property_read_u32(dev->of_node, "qcom,iommu-secure-id",
+ 				 &qcom_iommu->sec_id)) {
+-		dev_err(dev, "missing qcom,iommu-secure-id property\n");
+-		return -ENODEV;
++		if (!qcom_iommu->cfg) {
++			dev_err(dev, "missing qcom,iommu-secure-id property\n");
++			return -ENODEV;
++		}
++		/* The secure world does not manage this instance at all */
++		qcom_iommu->non_secure = true;
+ 	}
+ 
+ 	if (qcom_iommu_has_secure_context(qcom_iommu)) {
+@@ -891,14 +1138,34 @@
+ static int __maybe_unused qcom_iommu_resume(struct device *dev)
+ {
+ 	struct qcom_iommu_dev *qcom_iommu = dev_get_drvdata(dev);
++	unsigned int i;
+ 	int ret;
+ 
+ 	ret = clk_bulk_prepare_enable(CLK_NUM, qcom_iommu->clks);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (dev->pm_domain)
+-		return qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
++	if (qcom_iommu->non_secure) {
++		ret = qcom_iommu_reset_ns(qcom_iommu);
++		if (ret)
++			return ret;
++	} else if (dev->pm_domain) {
++		ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
++		if (ret)
++			return ret;
++	}
++
++	qcom_iommu_bfb_setup(qcom_iommu);
++
++	if (qcom_iommu->cfg && qcom_iommu->cfg->ctx_restore) {
++		/* Restore context banks lost over power collapse */
++		for (i = 0; i <= qcom_iommu->max_asid; i++) {
++			struct qcom_iommu_ctx *ctx = qcom_iommu->ctxs[i];
++
++			if (ctx && ctx->domain && !ctx->secured_ctx)
++				qcom_iommu_program_ctx(qcom_iommu, ctx);
++		}
++	}
+ 
+ 	return ret;
+ }
+@@ -918,9 +1185,111 @@
+ 				pm_runtime_force_resume)
+ };
+ 
++static const struct qcom_iommu_bfb_reg msm8974_gpu_bfb[] = {
++	{ 0x04c, 0x00000003 },
++	{ 0x050, 0x00000000 },
++	{ 0x514, 0x00000004 },
++	{ 0x540, 0x00000010 },
++	{ 0x56c, 0x00000000 },
++	{ 0x0ac, 0x00000000 },
++	{ 0x15c, 0x00000000 },
++	{ 0x20c, 0x00000020 },
++	{ 0x314, 0x00000000 },
++	{ 0x394, 0x00000001 },
++	{ 0x414, 0x00000081 },
++	{ 0x008, 0x00000000 },
++};
++
++static const struct qcom_iommu_sid msm8974_gpu_sids[] = {
++	{ .cbndx = 0, .sid = 0 },	/* GFX3D_USER */
++	{ .cbndx = 1, .sid = 1 },	/* GFX3D_PRIV */
++};
++
++static const struct qcom_iommu_cfg msm8974_gpu_cfg = {
++	.no_stall = true,
++	.fmt = ARM_V7S,
++	.no_afe = true,
++	.ctx_restore = true,
++	.bfb = msm8974_gpu_bfb,
++	.num_bfb = ARRAY_SIZE(msm8974_gpu_bfb),
++	.sids = msm8974_gpu_sids,
++	.num_sids = ARRAY_SIZE(msm8974_gpu_sids),
++};
++
++static const struct qcom_iommu_bfb_reg msm8974_mdp_bfb[] = {
++	{ 0x04c, 0xffffffff },
++	{ 0x050, 0x00000000 },
++	{ 0x514, 0x00000004 },
++	{ 0x540, 0x00000010 },
++	{ 0x56c, 0x00000000 },
++	{ 0x0ac, 0x00006800 },
++	{ 0x15c, 0x00006221 },
++	{ 0x20c, 0x00016231 },
++	{ 0x314, 0x00000000 },
++	{ 0x394, 0x00000034 },
++	{ 0x414, 0x00000074 },
++	{ 0x008, 0x00000000 },
++	{ 0x00c, 0x00000000 },
++	{ 0x010, 0x00000000 },
++	{ 0x014, 0x00000000 },
++	{ 0x018, 0x00000000 },
++	{ 0x01c, 0x00000000 },
++	{ 0x020, 0x00000000 },
++};
++
++static const struct qcom_iommu_cfg msm8974_mdp_cfg = {
++	.halt = true,
++	.no_stall = true,
++	.fmt = ARM_V7S,
++	.no_afe = true,
++	.ctx_restore = true,
++	.bfb = msm8974_mdp_bfb,
++	.num_bfb = ARRAY_SIZE(msm8974_mdp_bfb),
++};
++
++static const struct qcom_iommu_bfb_reg msm8974_venus_bfb[] = {
++	{ 0x04c, 0xffffffff },
++	{ 0x050, 0xffffffff },
++	{ 0x514, 0x00000004 },
++	{ 0x540, 0x00000008 },
++	{ 0x56c, 0x00000000 },
++	{ 0x0ac, 0x00013205 },
++	{ 0x15c, 0x00004000 },
++	{ 0x20c, 0x00014020 },
++	{ 0x314, 0x00000000 },
++	{ 0x394, 0x00000094 },
++	{ 0x414, 0x00000114 },
++	{ 0x008, 0x00000000 },
++	{ 0x00c, 0x00000000 },
++	{ 0x010, 0x00000000 },
++	{ 0x014, 0x00000000 },
++	{ 0x018, 0x00000000 },
++	{ 0x01c, 0x00000000 },
++	{ 0x020, 0x00000000 },
++	{ 0x024, 0x00000000 },
++	{ 0x028, 0x00000000 },
++	{ 0x02c, 0x00000000 },
++	{ 0x030, 0x00000000 },
++	{ 0x034, 0x00000000 },
++	{ 0x038, 0x00000000 },
++};
++
++static const struct qcom_iommu_cfg msm8974_venus_cfg = {
++	.halt = true,
++	.no_stall = true,
++	.fmt = ARM_V7S,
++	.no_afe = true,
++	.ctx_restore = true,
++	.bfb = msm8974_venus_bfb,
++	.num_bfb = ARRAY_SIZE(msm8974_venus_bfb),
++};
++
+ static const struct of_device_id qcom_iommu_of_match[] = {
+ 	{ .compatible = "qcom,msm-iommu-v1" },
+ 	{ .compatible = "qcom,msm-iommu-v2" },
++	{ .compatible = "qcom,msm8974-gpu-iommu", .data = &msm8974_gpu_cfg },
++	{ .compatible = "qcom,msm8974-mdp-iommu", .data = &msm8974_mdp_cfg },
++	{ .compatible = "qcom,msm8974-venus-iommu", .data = &msm8974_venus_cfg },
+ 	{ /* sentinel */ }
+ };
+ 

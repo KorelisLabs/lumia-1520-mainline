@@ -1063,13 +1063,56 @@
 };
 
 /*
- * Adreno 330 (r215). No IOMMU on msm8974 in mainline: buffers come from the
- * msm.vram carveout. GMEM is 1 MiB of OCMEM, locked for graphics through
- * TrustZone (qcom_scm_ocmem_lock), untested on this firmware. If the lock is
- * refused the whole msm bind fails and simpledrm keeps the console.
+ * Adreno 330 (r215). GMEM is 1 MiB of OCMEM, locked for graphics through
+ * TrustZone (qcom_scm_ocmem_lock; works on this firmware, r215). If the GPU
+ * fails to bind, the whole msm bind fails and simpledrm keeps the console.
  * Microcode: qcom/a330_pm4.fw + qcom/a330_pfp.fw from linux-firmware.
+ *
+ * r216: the GPU sits behind its own IOMMU (patch 0015, a backport of the
+ * MSM8974 qcom_iommu series), so it can only reach buffers mapped into its
+ * page tables and runs without msm.allow_vram_carveout. Only the GPU instance
+ * is enabled: the MDP IOMMU is TrustZone-programmed (secure id 1) and stays
+ * off, so msm_use_mmu() is false and GEM buffers still come from the
+ * msm.vram carveout (scanout needs them contiguous).
+ *
+ * The GPU instance is OS-programmed (no secure id): Windows' DSDT \_SB.MMU3
+ * (0xfdb10000, interrupts SPI 38 and 240-242) matches. Stream 0 is
+ * GFX3D_USER, stream 1 GFX3D_PRIV.
  */
+&soc {
+	gpu_iommu: iommu@fdb10000 {
+		compatible = "qcom,msm8974-gpu-iommu";
+		reg = <0xfdb10000 0x2600>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		#iommu-cells = <1>;
+		ranges = <0 0xfdb18000 0x2000>;
+
+		clocks = <&mmcc OXILICX_AHB_CLK>,
+			 <&mmcc OXILICX_AXI_CLK>,
+			 <&mmcc OXILI_GFX3D_CLK>;
+		clock-names = "iface", "bus", "tbu";
+		power-domains = <&mmcc OXILICX_GDSC>;
+
+		/* GFX3D_USER */
+		iommu-ctx@0 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x0 0x1000>;
+			interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* GFX3D_PRIV */
+		iommu-ctx@1000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x1000 0x1000>;
+			interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>;
+		};
+	};
+};
+
 &gpu {
+	iommus = <&gpu_iommu 0>;
+
 	status = "okay";
 };
 

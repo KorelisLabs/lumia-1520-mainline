@@ -271,7 +271,54 @@ drop `msm.allow_vram_carveout`. Test: GPU binds without the override,
 kmscube, then a deliberate out-of-range GPU access must fault and be
 terminated (proves isolation). Known risk: the PRO-AA reboot.
 
-**Test plan:** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
+## r216 "gpu-iommu": staged (2026-12-02)
+
+- **Patch 0015**: a backport of the series above (patches 01-11) plus
+  "drm/msm: detach the ARM DMA mapping before attaching our own domain"
+  (v2 3/3 of "Fix GPU and display on ARM32", same author, Reviewed-by
+  Konrad Dybcio). On ARM32 the DMA layer attaches its own IOMMU mapping to
+  every device behind an IOMMU, and msm's attach then fails with -EBUSY;
+  the patch detaches it first. Three hunks needed hand-porting to 6.16.12
+  (written up in the patch header). Compile-tested at W=1 (`qcom_iommu.o`,
+  `io-pgtable-arm-v7s.o`, `msm_iommu.o`); the patch dry-runs clean on
+  pristine 6.16.12.
+- Not taken: patch 12 (the SoC dtsi) and the msm8974 mmcc fix, which the
+  cover letter needs only for display through the MDP IOMMU.
+- Config: `CONFIG_QCOM_IOMMU=y` and `CONFIG_IOMMU_IO_PGTABLE_LPAE=y`
+  (`ARMV7S` was already on). It selects `ARM_DMA_USE_IOMMU`, `IOMMU_API` and
+  `OF_IOMMU`; the build's syncconfig fills those in.
+- DT, GPU instance only: `gpu_iommu: iommu@fdb10000`
+  (`qcom,msm8974-gpu-iommu`, global space `0xfdb10000`+`0x2600`, context
+  banks at `0xfdb18000`; clocks OXILICX_AHB/AXI + OXILI_GFX3D as
+  iface/bus/tbu; OXILICX GDSC; `iommu-ctx@0` GFX3D_USER and `@1000`
+  GFX3D_PRIV, both SPI 241), and `iommus = <&gpu_iommu 0>` on `&gpu`. dtc:
+  no new warnings; the compiled `gpu@fdb00000` carries the phandle.
+- Why the MDP stays off: its instance is TrustZone-programmed (secure id 1),
+  and it is not needed for isolation. [KSRC] `msm_use_mmu()` looks only at
+  the MDP/MDSS device, so with a GPU-only IOMMU every GEM buffer still comes
+  from the `msm.vram` carveout (contiguous, so scanout works unchanged). The
+  GPU, however, gets an address space, reaches those buffers only through
+  its own page tables, and `a3xx_gpu_init` no longer needs
+  `msm.allow_vram_carveout`. Costs that remain: GEM is capped at the 128M
+  carveout, and dma-buf import from *other* devices is refused (same-device
+  sharing between a compositor and its clients is unaffected).
+- Kernel pkgrel 216. **The config changed, so the module tree must come from
+  this build** (`msm.ko` contains the patched `msm_iommu.c`); install it
+  before booting, as for r214.
+
+**Test plan (r216):**
+1. Boot **without** `msm.allow_vram_carveout`. Expect `qcom-iommu`
+   probing `fdb10000.iommu`, `bound fdb00000.gpu`, no `No memory protection
+   without IOMMU`, `card1-DSI-1` and `renderD128` present.
+2. `kmscube` 30 s: no `context fault`/`fsr` lines, no hang, no reboot (the
+   PRO-AA failure; fallback is `GENPD_FLAG_NO_STAY_ON` on the Oxili GDSC).
+3. Isolation: a GPU access to an unmapped address must produce an IOMMU
+   context fault that is terminated (the GPU recovers or the job is killed),
+   not a silent write to RAM.
+4. Blank/unblank and a second kmscube run (the GDSC collapses between runs,
+   so this exercises the context-bank restore).
+
+**Test plan (r215):** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
 lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
 (first open loads the microcode; `kmscube` once installed) and look for
 `a3xx` hang or `CP` errors.
