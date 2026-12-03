@@ -395,8 +395,17 @@ Boot with `loglevel=5`, no `allow_vram_carveout`:
 - Security: GPU command streams can now reach only buffers mapped into
   the GPU's IOMMU domain. The render node stays 0666 (normal for Mesa).
 
-Open: confirm r217 over a few more cold boots (the r216 freeze); package
-the a330 microcode; the `pp done` timeouts; GPU devfreq (OPP table exists
+**r217 cold boots (2026-12-02): 3/3 PASS.** Each a full power cycle (power
+held 15-20 s), same image (`loglevel=5`, GPU IOMMU on): SSH up, ADSP and
+modem running, rmtfs + ModemManager active, GPU in IOMMU group 0, zero
+hung-task / RCU-stall / guard / context-fault / hangcheck lines, fault IRQ
+count 0 through boot, and a 10 s kmscube on FD330 each time. (Before the
+first one, the boot chain wedged twice at BootShim's "Jump to address" —
+the known warm-reset issue in BootShim/lk1st, cleared by a full power
+cycle; the kernel never ran.) The r216 freeze did not recur; its cause
+stays unconfirmed.
+
+Open: package the a330 microcode; the `pp done` timeouts; GPU devfreq (OPP table exists
 in the dtsi but `msm_devfreq_init` fails) and the `icc_rpm` -6 votes.
 
 **Test plan (r215):** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
