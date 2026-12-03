@@ -362,6 +362,43 @@ terminated (proves isolation). Known risk: the PRO-AA reboot.
 - If r217 still freezes: boot it with `loglevel=5` (warnings only on the
   console, so the first RCU-stall / lockup report stays on screen).
 
+### r217 result: GPU behind its IOMMU — PASS (2026-12-02)
+
+Boot with `loglevel=5`, no `allow_vram_carveout`:
+- Booted normally (SSH at ~80 s); the modem, ADSP, rmtfs and ModemManager
+  came up; no hung tasks. `fdb00000.gpu` is in IOMMU group 0; the IOMMU
+  sits runtime-suspended while the GPU is idle. The fault interrupt (SPI
+  241 = GIC 273) did **not** fire during boot, and the new guard message
+  never appeared — so this boot did not exercise the r216 failure path,
+  and the r216 freeze's cause is still unconfirmed (it may be intermittent,
+  like r215's unreproduced first-boot hang). The guard stays: reading an
+  unclocked instance from the handler is wrong regardless.
+- `kmscube`: freedreno **FD330, OpenGL ES 3.0, Mesa 26.1.1**, 30 s,
+  no IOMMU faults, no GPU hang, no `pp done` timeouts. Microcode loaded on
+  first open, as on r215.
+- **Isolation** (`tools/gpu-iommu-isolation-test.py`, raw msm ioctls,
+  CP_MEM_WRITE packets):
+  1. write into our own buffer: landed;
+  2. write to GPU address `0xdead0000` (nothing mapped): `*** fault:
+     iova=dead0000` and `qcom-iommu-ctx fdb18000.iommu-ctx: Unhandled
+     context fault: fsr=0x2, iova=0x00000000dead0000, fsynr=0x591, cb=0`
+     (translation fault, terminated); the stalled GPU was caught by
+     hangcheck ~1.6 s later, `recover_worker` reset it and named the
+     offending task (`python3`); fault IRQ count 0 → 1;
+  3. write into our own buffer again: landed — the GPU recovered.
+  The IOMMU had runtime-suspended between kmscube and this test, so step 1
+  also shows the context banks are restored after power collapse.
+- Blank/unblank (`bl_power` 4 → 0), then a second kmscube: renders, no
+  faults. Ten `pp done time out, lm=0` in 0.6 s around the blank/unblank:
+  the display-side issue open since r214 (the MDP has no IOMMU), not the
+  GPU.
+- Security: GPU command streams can now reach only buffers mapped into
+  the GPU's IOMMU domain. The render node stays 0666 (normal for Mesa).
+
+Open: confirm r217 over a few more cold boots (the r216 freeze); package
+the a330 microcode; the `pp done` timeouts; GPU devfreq (OPP table exists
+in the dtsi but `msm_devfreq_init` fails) and the `icc_rpm` -6 votes.
+
 **Test plan (r215):** boot r215; `dmesg` for `ocmem`, `a3xx`, `adreno`, `could not
 lock`; `/sys/class/drm` should still show `card1-DSI-1`; then open the GPU
 (first open loads the microcode; `kmscube` once installed) and look for
