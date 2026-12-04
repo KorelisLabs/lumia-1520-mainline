@@ -132,6 +132,16 @@ power-on and read `fastboot oem log` after the fallback instead.
    Without `splash`, Plymouth shows text instead of its theme. To keep a
    graphical boot splash, add
    `splash plymouth.ignore-serial-consoles plymouth.prefer-fbcon`.
+   With `splash` set, the initramfs starts plymouthd about 0.5 s after the
+   kernel. Its busybox init does not run `plymouth update-root-fs` before
+   `switch_root`, which empties the initramfs. So a theme that loads images
+   after the handover finds nothing. To fix it, add a hook
+   `/etc/mkinitfs/hooks-cleanup/10-plymouth-update-root-fs.sh` that runs
+   `plymouth update-root-fs --new-root-dir=/sysroot`. If the theme keeps
+   its images outside `/usr/share/plymouth`, also list them in
+   `/etc/mkinitfs/files-extra/`. For a quiet boot add `quiet loglevel=3
+   systemd.show_status=false vt.global_cursor_default=0` (this also hides
+   the cursor at the text login).
 3. **Put the ADSP firmware in the initramfs.** `QCOM_Q6V5_PAS=y` probes the
    ADSP before switch_root, so `adsp.mdt` must be in the initramfs or the
    ADSP stays offline ("Direct firmware load for adsp.mdt failed with error
