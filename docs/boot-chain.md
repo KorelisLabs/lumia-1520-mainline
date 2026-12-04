@@ -56,7 +56,69 @@ fastboot oem debug readl <addr> # peek MMIO (how the fb address was found)
 
 ## Day-to-day boot
 
-The port is operated RAM-boot style: `fastboot boot boot.img` each time
-(nothing Android-bootable is flashed; the Windows boot chain stays intact).
-Run `tools/check-bootimg.py` against every freshly built image first — it
-catches every mistake we made so you don't have to repeat them.
+Two ways in, both through BootShim (power on **holding vol-down**):
+
+- **Standalone:** release vol-down when the BootShim text appears. lk1st
+  boots the kernel installed on the phone through `extlinux.conf`
+  (below).
+- **Fastboot:** keep holding vol-down for about 3 s. lk1st stays in fastboot,
+  and `fastboot boot boot.img` RAM-boots an image from the PC as before.
+  Run `tools/check-bootimg.py` against every freshly built image first. It
+  catches every mistake we made, so you don't have to repeat them.
+
+A plain power-on (no keys) still boots Windows: only the vol-down path runs
+`resetphone.efi`, which is BootShim. Do not leave Windows running on a
+phone whose `Data` partition now holds Linux (see the README warning).
+
+## Standalone boot (extlinux)
+
+lk2nd can boot without fastboot by scanning ext2 partitions for
+`/extlinux/extlinux.conf`. Three lk patches and three rootfs settings make
+that work on the 1520.
+
+### lk patches (`lk2nd/0002`–`0005`)
+
+| Patch | Why |
+|---|---|
+| `0002` link at `0x0ff00000` | BootShim copies the ELF load segment to `0x0ff00000` and jumps there. Required for any lk1st build, standalone or not. |
+| `0003` extlinux load base | extlinux boot ignores `ABOOT_FORCE_*` and loads the kernel at `BASE_ADDR + 0x8000` = `0x8000`, under the UEFI framebuffer at `0x00400000`. `LK2ND_BOOT_BASE=0x10000000` uses the same window as fastboot. |
+| `0004` vol-down hold window | lk is only reached with vol-down held, so it always saw "vol-down pressed" and went to fastboot. With `LK2ND_FASTBOOT_HOLD_MS=3000`, releasing within 3 s boots normally and holding enters fastboot. lk's log says which: `vol-down released after N ms` / `vol-down held for 3000 ms`. |
+| `0005` GPT subpartitions | lk's partition scanner was MBR-only. postmarketOS puts `pmOS_boot` and `pmOS_root` in a **GPT** inside the `Data` partition, which lk saw as one blob ("Bootable file system not found"). It now reads the GPT behind a protective MBR. |
+
+`fastboot continue` also runs the extlinux path, but it stops fastboot
+first, so a failed attempt leaves no USB and no log. Test with a real
+power-on and read `fastboot oem log` after the fallback instead.
+
+### Rootfs
+
+1. **Install the kernel package** on the phone (`apk add` the
+   `linux-postmarketos-qcom-msm8974` apk). `fastboot boot` never touches
+   `/boot`, so a phone that has only been RAM-booted still has whatever
+   kernel the rootfs was installed with.
+2. **Generate `extlinux.conf`** with `/etc/deviceinfo`, which boot-deploy
+   sources after the packaged deviceinfo:
+   ```
+   deviceinfo_generate_extlinux_config="true"
+   deviceinfo_kernel_cmdline="console=tty0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused lk2nd.pass-simplefb=relocate lk2nd.pass-ramoops msm.vram=128M loglevel=4"
+   ```
+   boot-deploy appends `pmos_boot_uuid`/`pmos_root_uuid` from `/etc/fstab`.
+3. **Put the ADSP firmware in the initramfs.** `QCOM_Q6V5_PAS=y` probes the
+   ADSP before switch_root, so `adsp.mdt` must be in the initramfs or the
+   ADSP stays offline ("Direct firmware load for adsp.mdt failed with error
+   -2"). Create `/etc/mkinitfs/files/10-adsp-firmware.files` listing
+   `/usr/lib/firmware/adsp.mdt` and `adsp.b00`–`adsp.b15` (your own
+   firmware, split with `tools/pil-split.py`), then run `mkinitfs`.
+
+Never create `extlinux.conf` while an lk1st **without** `0003` is installed:
+it would autoboot the kernel over the framebuffer.
+
+### Results (r217, 2026-12-04)
+
+After the ADSP fix, 5 of 6 standalone cold boots came up clean: ADSP and
+modem running, 4 CPUs, GPU behind its IOMMU, kmscube on FD330, no faults.
+One froze hard during systemd startup (~85 s or later). There was no
+hung-task output, the console stopped updating, and USB went away. Its
+journal ended at 84 s, after a 15 s stall in `qcom_smgr`'s failing probe
+(3 ms on good boots) and a `/boot` mount 20 s late. The cause is unknown and
+may be the same as the r216 freeze in
+[display-gpu-plan.md](display-gpu-plan.md).

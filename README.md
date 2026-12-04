@@ -46,7 +46,8 @@ the SoC on several code paths that are routine on Android siblings.
 ```
 pmaports/                 postmarketOS packages (drop into a pmaports checkout,
                           device/testing/) — device package + kernel dts/config
-lk2nd/                    lk1st device entry + required load-address patch
+lk2nd/                    lk1st device entry + patches (load addresses, BootShim
+                          link address, standalone extlinux boot)
 tools/check-bootimg.py    pre-flight verifier for built boot images
 tools/patch-cmdline.py    edit a boot.img cmdline in place (no repack)
 tools/pil-split.py        split stock .mbn DSP firmware into .mdt/.bNN
@@ -61,7 +62,9 @@ Prerequisites: a WPInternals-unlocked RM-940, `pmbootstrap`, and
 `gcc-arm-none-eabi` for the bootloader build.
 
 1. **Bootloader** — clone [lk2nd](https://github.com/msm8916-mainline/lk2nd),
-   apply `lk2nd/0001-*.patch`, copy the bandit dts in, and build:
+   apply `lk2nd/0001-*.patch` to `0005-*.patch` in order (`0002` is
+   required for BootShim to start lk1st at all; `0003`–`0005` enable
+   standalone boot), copy the bandit dts in, and build:
    ```
    make TOOLCHAIN_PREFIX=arm-none-eabi- DEBUG=1 DEBUG_FBCON=1 \
         LK2ND_BUNDLE_DTB=msm8974-nokia-bandit.dtb lk1st-msm8974

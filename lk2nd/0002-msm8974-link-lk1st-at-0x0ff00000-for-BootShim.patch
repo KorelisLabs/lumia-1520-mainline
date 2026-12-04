@@ -1,0 +1,30 @@
+From 253f078b9e0be9a3991113b06fdf443ae94308e9 Mon Sep 17 00:00:00 2001
+From: Scott <info@korelislabs.com>
+Date: Fri, 4 Dec 2026 11:52:00 -0500
+Subject: [PATCH 2/5] msm8974: link lk1st at 0x0ff00000 for BootShim
+
+imbushuo's BootShim (installed as resetphone.efi on Lumias) copies the
+ELF's load segment to 0x0ff00000 and jumps there, so lk1st must be linked
+at that address. 0x0f900000 does not start.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ target/msm8974/rules.mk | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/target/msm8974/rules.mk b/target/msm8974/rules.mk
+index 9c69abf28..946e7e6a6 100644
+--- a/target/msm8974/rules.mk
++++ b/target/msm8974/rules.mk
+@@ -6,7 +6,7 @@ INCLUDES += -I$(LK_TOP_DIR)/lk2nd/include
+ 
+ PLATFORM := msm8974
+ 
+-MEMBASE := 0x0F900000 # SDRAM
++MEMBASE := 0x0FF00000 # SDRAM
+ MEMSIZE := 0x00100000 # 1MB
+ 
+ BASE_ADDR        := 0x00000
+-- 
+2.53.0
+

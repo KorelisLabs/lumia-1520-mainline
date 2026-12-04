@@ -1,0 +1,129 @@
+From d7d6bc37d98a6775e6a68866cc5496d3746e2456 Mon Sep 17 00:00:00 2001
+From: Scott <info@korelislabs.com>
+Date: Fri, 4 Dec 2026 11:52:00 -0500
+Subject: [PATCH 5/5] lib: partition: parse GPT behind a protective MBR
+
+The scanner was MBR-only, so a GPT-labelled container (postmarketOS puts
+pmOS_boot and pmOS_root in a GPT inside one partition) showed up as one
+subdevice spanning the whole partition and extlinux.conf was never found.
+If an MBR entry has type 0xee, read the GPT header at LBA 1 and publish
+every used entry as <dev>pN (at most 16, matching partition_unpublish).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ lib/partition/partition.c | 92 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 92 insertions(+)
+
+diff --git a/lib/partition/partition.c b/lib/partition/partition.c
+index 97f702e96..3174a5e04 100644
+--- a/lib/partition/partition.c
++++ b/lib/partition/partition.c
+@@ -64,6 +64,86 @@ static status_t validate_mbr_partition(bdev_t *dev, const struct mbr_part *part)
+ 	return 0;
+ }
+ 
++/*
++ * GPT (UEFI spec 5.3). Used when the MBR is only a protective one (type 0xee),
++ * e.g. postmarketOS's boot+root subpartitions inside a container partition.
++ */
++#define GPT_MAX_ENTRIES 128
++
++static uint64_t get_le64(const uint8_t *b)
++{
++	return (uint64_t)b[0] | (uint64_t)b[1] << 8 | (uint64_t)b[2] << 16 |
++	       (uint64_t)b[3] << 24 | (uint64_t)b[4] << 32 | (uint64_t)b[5] << 40 |
++	       (uint64_t)b[6] << 48 | (uint64_t)b[7] << 56;
++}
++
++static uint32_t get_le32(const uint8_t *b)
++{
++	return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
++}
++
++static int gpt_publish(bdev_t *dev, const char *device, off_t offset, uint8_t *buf)
++{
++	uint64_t entries_lba, first, last;
++	uint32_t num, esize, per_block, i;
++	uint8_t *e;
++	int count = 0, err;
++
++	if (dev->block_size < 512 || dev->block_count < 3)
++		return 0;
++
++	err = bio_read(dev, buf, offset + dev->block_size, dev->block_size);
++	if (err < 0)
++		return err;
++	if (memcmp(buf, "EFI PART", 8))
++		return 0;
++
++	entries_lba = get_le64(buf + 72);
++	num = get_le32(buf + 80);
++	esize = get_le32(buf + 84);
++	if (esize < 128 || esize > dev->block_size || dev->block_size % esize)
++		return 0;
++	if (num > GPT_MAX_ENTRIES)
++		num = GPT_MAX_ENTRIES;
++	per_block = dev->block_size / esize;
++
++	for (i = 0; i < num; i++) {
++		if (i % per_block == 0) {
++			if (entries_lba + i / per_block >= dev->block_count)
++				break;
++			err = bio_read(dev, buf, offset + (entries_lba + i / per_block) * dev->block_size,
++				       dev->block_size);
++			if (err < 0)
++				return err;
++		}
++		e = buf + (i % per_block) * esize;
++
++		/* unused entry: all-zero partition type GUID */
++		if (!get_le64(e) && !get_le64(e + 8))
++			continue;
++
++		first = get_le64(e + 32);
++		last = get_le64(e + 40);
++		if (first > last || last >= dev->block_count)
++			continue;
++
++		/* partition_unpublish() only cleans up p0..p15 */
++		if (count >= 16)
++			break;
++
++		char subdevice[128];
++		sprintf(subdevice, "%sp%d", device, count);
++		err = bio_publish_subdevice(device, subdevice, first, last - first + 1);
++		if (err < 0) {
++			dprintf(INFO, "error publishing subdevice '%s'\n", subdevice);
++			continue;
++		}
++		count++;
++	}
++
++	return count;
++}
++
+ int partition_publish(const char *device, off_t offset)
+ {
+ 	int err = 0;
+@@ -104,6 +184,18 @@ int partition_publish(const char *device, off_t offset)
+ 		}
+ #endif
+ 
++		/* a protective MBR: the real table is GPT */
++		for (i=0; i < 4; i++) {
++			if (part[i].type == 0xee)
++				break;
++		}
++		if (i < 4) {
++			err = gpt_publish(dev, device, offset, buf);
++			if (err > 0)
++				count = err;
++			break;
++		}
++
+ 		/* validate each of the partition entries */
+ 		for (i=0; i < 4; i++) {
+ 			if (validate_mbr_partition(dev, &part[i]) >= 0) {
+-- 
+2.53.0
+
