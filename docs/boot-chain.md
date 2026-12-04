@@ -127,6 +127,11 @@ power-on and read `fastboot oem log` after the fallback instead.
    deviceinfo_kernel_cmdline="console=tty0 cpuidle.off=1 clk_ignore_unused pd_ignore_unused lk2nd.pass-simplefb=relocate lk2nd.pass-ramoops msm.vram=128M loglevel=4"
    ```
    boot-deploy appends `pmos_boot_uuid`/`pmos_root_uuid` from `/etc/fstab`.
+   A custom `deviceinfo_kernel_cmdline` replaces the flags postmarketOS
+   adds itself. That includes Plymouth's (`/usr/lib/kernel-cmdline.d/20-plymouth.conf`).
+   Without `splash`, Plymouth shows text instead of its theme. To keep a
+   graphical boot splash, add
+   `splash plymouth.ignore-serial-consoles plymouth.prefer-fbcon`.
 3. **Put the ADSP firmware in the initramfs.** `QCOM_Q6V5_PAS=y` probes the
    ADSP before switch_root, so `adsp.mdt` must be in the initramfs or the
    ADSP stays offline ("Direct firmware load for adsp.mdt failed with error
