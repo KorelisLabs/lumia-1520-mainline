@@ -1,0 +1,11 @@
+[Unit]
+Description=Power key turns the screen off and on (console, no desktop)
+After=systemd-udev-settle.service systemd-logind.service
+
+[Service]
+ExecStart=/usr/local/sbin/powerkey-blank
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
