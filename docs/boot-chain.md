@@ -66,9 +66,34 @@ Two ways in, both through BootShim (power on **holding vol-down**):
   Run `tools/check-bootimg.py` against every freshly built image first. It
   catches every mistake we made, so you don't have to repeat them.
 
-A plain power-on (no keys) still boots Windows: only the vol-down path runs
-`resetphone.efi`, which is BootShim. Do not leave Windows running on a
-phone whose `Data` partition now holds Linux (see the README warning).
+By default a plain power-on (no keys) still boots Windows: only the
+vol-down path runs `resetphone.efi`, which is BootShim. Do not leave Windows
+running on a phone whose `Data` partition now holds Linux (see the README
+warning). The next section makes the power button alone boot Linux.
+
+## Power button straight to Linux (optional)
+
+Windows Boot Manager reads `EFIESP\efi\Microsoft\Boot\BCD`. On the RM-940:
+
+| BCD object | What it is |
+|---|---|
+| `{9dea862c-…}` bootmgr | `DefaultObject` (element `23000003`) = `{7619dcc9-fafe-11d9-b411-000476eba25f}` "Windows Loader"; `24000002` boot sequence = `{01de5a27-…}` "Mobile Startup App" (runs first on every boot) |
+| `CustomActionsList` (`27000030`) | scan code `0x48` (vol-up) → `54000001` = `{0ff5f24a-…}` "FFU Loader" (flash mode); `0x50` (vol-down) → `54000002` = `{bd8951c4-eabd-4c6f-aafb-4ddb4eb0469b}` "Reset My Phone Application", `\windows\system32\boot\resetphone.efi`, i.e. BootShim |
+
+Setting `DefaultObject` to `{bd8951c4-eabd-4c6f-aafb-4ddb4eb0469b}` makes a
+plain power press run BootShim. lk1st then sees no key and boots extlinux.
+Vol-down behaves as before, and vol-up flash mode is untouched, so
+WPInternals can always restore the BCD. Windows no longer boots.
+
+Both GUID strings are 38 UTF-16 characters long, so this is an in-place
+overwrite of one value's data. Before writing, check that the hive is clean
+(the two sequence numbers in the `regf` header, at offsets 4 and 8, are
+equal), so the boot manager has no transaction log to replay over the edit.
+Keep a copy of the original. `bcdedit /store <copy> /enum all /v` reads a
+copy of the store from an elevated Windows shell.
+
+Verified 2026-12-04: power alone boots through BootShim to Linux, with the
+same health checks as above.
 
 ## Standalone boot (extlinux)
 
