@@ -14,6 +14,9 @@ was the only reason, it holds the boot:
     the panel is switched off after BLANK_AFTER_S
   - a power key press continues the normal boot
   - unplugging the charger powers the phone off
+  - if the charger is already gone when this runs (the cable was still in
+    at power-off, so the PMIC switched the phone straight back on, then it
+    was unplugged), the phone powers off again
 
 Any other reason (power key, reset/reboot, RTC, ...) or anything unreadable
 boots normally. Charging itself is the kernel's job (qcom_smbb); this only
@@ -177,8 +180,20 @@ def main():
         log(f"PON_REASON1 {reason:#04x}: normal boot")
         return 0
     if charger_present() is False:
-        log(f"PON_REASON1 {reason:#04x} but the charger is already gone: normal boot")
-        return 0
+        # Usually the cable was still in when the phone powered off, so the
+        # PMIC switched it straight back on, and it was unplugged since.
+        # Nobody asked for a boot: power off again (re-checked after
+        # UNPLUG_CONFIRM_S so a wobbling connector does not count).
+        time.sleep(UNPLUG_CONFIRM_S)
+        if charger_present() is False:
+            if args.dry_run:
+                log(f"PON_REASON1 {reason:#04x} but the charger is already gone: "
+                    "would power off (dry run), continuing the boot")
+                return 0
+            log(f"PON_REASON1 {reason:#04x} but the charger is already gone: powering off")
+            subprocess.run(["systemctl", "poweroff", "--no-block"])
+            while True:                         # hold the boot until shutdown stops us
+                time.sleep(60)
 
     fd = power_key_fd()
     if fd is None:
