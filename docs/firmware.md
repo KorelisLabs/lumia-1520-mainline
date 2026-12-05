@@ -27,6 +27,16 @@ The NV's own MAC field is zero, so `wcn36xx` would use a random address.
 checks both files, installs the NV and writes a systemd `.link` file that
 gives the `wcn36xx` interface its factory MAC. `--dry-run` only checks.
 
+NetworkManager's postmarketOS defaults (`wifi.cloned-mac-address=stable`,
+`wifi.scan-rand-mac-address=yes`) still replace that MAC with a stable
+per-network random one while it manages the interface. Set a connection's
+`802-11-wireless.cloned-mac-address` to `preserve` to keep the factory MAC.
+
+Bluetooth needs no firmware file and no address from DPP: lk1st fills the
+`local-bd-address` property with a stable address of its own, and
+`btqcomsmd` uses it. `BT.PROVISION` holds the factory address if it is ever
+wanted (`btmgmt public-addr`).
+
 These are per-device (calibration, MAC addresses): never commit them, never
 use another phone's, and never redistribute them.
 

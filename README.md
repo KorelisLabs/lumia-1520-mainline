@@ -29,7 +29,7 @@ left intact.
 | Display panel PM (DPMS/DSI) | ❌ | no DSI panel driver; simpledrm can't power the panel |
 | Suspend/resume (s2idle) | ✅ | `systemctl suspend` + a wake source; 10/10 clean cycles |
 | Wi-Fi (wcnss) | ✅ scans | Pronto + `wcn36xx`, 2.4 and 5 GHz; needs the 5-wire pinmux and the phone's own NV from DPP (`tools/wcnss-from-dpp.sh`); see quirks doc §4 |
-| Bluetooth (wcnss) | ⬜ next | Pronto is up and exposes the BT channels; `btqcomsmd` not tried yet |
+| Bluetooth (wcnss) | ✅ scans | `btqcomsmd` autoloads with Pronto (BT 4.0, Qualcomm); LE scan finds nearby devices, alongside Wi-Fi; pairing not tested yet. The address is the stable one lk1st puts in `local-bd-address`, not the factory one in DPP |
 | Audio DSP (ADSP + APR + q6core) | ✅ | DSP boots, `aprbus` up, `qcom-q6core` bound to the DSP service |
 | Audio output (speaker/headset) | ❌ blocked | no WCD9320 codec or msm8974 machine driver exists upstream |
 | Modem / telephony | ⬜ untested | uses the same PAS path, which works; separate firmware/sequence |
