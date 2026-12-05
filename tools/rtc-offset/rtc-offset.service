@@ -1,0 +1,18 @@
+[Unit]
+Description=Set the clock from the battery-backed PMIC RTC plus the saved offset
+Documentation=file:///usr/local/sbin/rtc-offset
+DefaultDependencies=no
+# Only the root file system: waiting for local-fs.target (the slow /boot
+# mount) left the journal stamped with the stale fallback time for ~15 s.
+RequiresMountsFor=/var/lib/rtc-offset
+Before=time-set.target sysinit.target systemd-timesyncd.service shutdown.target
+Wants=time-set.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rtc-offset restore
+
+[Install]
+WantedBy=sysinit.target

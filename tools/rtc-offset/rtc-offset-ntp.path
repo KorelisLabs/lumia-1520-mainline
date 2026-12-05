@@ -1,0 +1,9 @@
+[Unit]
+Description=Save the RTC offset whenever systemd-timesyncd synchronizes the clock
+
+[Path]
+PathChanged=/run/systemd/timesync/synchronized
+Unit=rtc-offset-save.service
+
+[Install]
+WantedBy=multi-user.target

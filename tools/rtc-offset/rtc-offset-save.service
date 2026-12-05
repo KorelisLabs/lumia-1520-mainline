@@ -1,0 +1,7 @@
+[Unit]
+Description=Save the offset between the PMIC RTC and the (just synchronized) clock
+Documentation=file:///usr/local/sbin/rtc-offset
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rtc-offset save
