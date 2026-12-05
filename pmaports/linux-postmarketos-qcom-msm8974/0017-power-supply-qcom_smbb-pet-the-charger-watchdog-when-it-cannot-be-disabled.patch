@@ -1,0 +1,160 @@
+From: Korelis Labs <info@korelislabs.com>
+Subject: [PATCH] power: supply: qcom_smbb: pet the charger watchdog when it cannot be disabled
+
+The setup table clears the charger watchdog enable (CHG + 0x65), which
+only works when the bootloader left the watchdog off. On the Lumia 1520
+(PM8941, SMBB rev 3) the UEFI firmware leaves it enabled and the enable
+does not clear, not even after unlocking SEC_ACCESS (+0xd0 = 0xa5):
+WDOG_EN reads 0x80 before and after. Charging then runs at probe
+(CHG_RT_STS 0x20, fast charge) and stops shortly after boot, with USB
+present and the battery at ~3.8 V; smbb-bif reports Discharging from
+then on and a replug does not restart it.
+
+Try the unlocked clear; if the watchdog stays enabled, pet it (CHG +
+0x64) every 10 s for as long as the driver is bound. Also log charger
+status transitions (fast/trickle/done, charger gone, USB/DC valid) at
+info level, so a stop is visible in the kernel log.
+
+--- a/drivers/power/supply/qcom_smbb.c	2026-12-04 15:56:39.470526723 -0500
++++ b/drivers/power/supply/qcom_smbb.c	2026-12-04 15:56:39.492791911 -0500
+@@ -16,6 +16,7 @@
+  *  - HF-Buck
+  */
+ 
++#include <linux/devm-helpers.h>
+ #include <linux/errno.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+@@ -28,6 +29,7 @@
+ #include <linux/slab.h>
+ #include <linux/extcon-provider.h>
+ #include <linux/regulator/driver.h>
++#include <linux/workqueue.h>
+ 
+ #define SMBB_CHG_VMAX		0x040
+ #define SMBB_CHG_VSAFE		0x041
+@@ -46,8 +48,13 @@
+ #define SMBB_CHG_TCHG_MAX_EN	0x060
+ #define TCHG_MAX_EN		BIT(7)
+ #define SMBB_CHG_WDOG_TIME	0x062
++#define SMBB_CHG_WDOG_PET	0x064
++#define WDOG_PET		BIT(7)
+ #define SMBB_CHG_WDOG_EN	0x065
+ #define WDOG_EN			BIT(7)
++#define SMBB_CHG_RT_STS		0x010
++#define SMBB_CHG_SEC_ACCESS	0x0d0
++#define SMBB_WDOG_PET_MS	10000
+ 
+ #define SMBB_BUCK_REG_MODE	0x174
+ #define BUCK_REG_MODE		BIT(0)
+@@ -123,6 +130,8 @@
+ 
+ 	struct regulator_desc otg_rdesc;
+ 	struct regulator_dev *otg_reg;
++
++	struct delayed_work wdog_work;
+ };
+ 
+ static const unsigned int smbb_usb_extcon_cable[] = {
+@@ -352,6 +361,7 @@
+ 
+ static void smbb_set_line_flag(struct smbb_charger *chg, int irq, int flag)
+ {
++	unsigned long old, new;
+ 	bool state;
+ 	int ret;
+ 
+@@ -362,12 +372,17 @@
+ 	}
+ 
+ 	mutex_lock(&chg->statlock);
++	old = chg->status;
+ 	if (state)
+ 		chg->status |= flag;
+ 	else
+ 		chg->status &= ~flag;
++	new = chg->status;
+ 	mutex_unlock(&chg->statlock);
+ 
++	if (new != old)
++		dev_info(chg->dev, "status %#05lx -> %#05lx\n", old, new);
++
+ 	dev_dbg(chg->dev, "status = %03lx\n", chg->status);
+ }
+ 
+@@ -828,6 +843,64 @@
+ 	.is_enabled = smbb_chg_otg_is_enabled,
+ };
+ 
++static void smbb_chg_wdog_pet(struct work_struct *work)
++{
++	struct smbb_charger *chg = container_of(to_delayed_work(work),
++						struct smbb_charger, wdog_work);
++
++	regmap_write(chg->regmap, chg->addr + SMBB_CHG_WDOG_PET, WDOG_PET);
++	schedule_delayed_work(&chg->wdog_work,
++			      msecs_to_jiffies(SMBB_WDOG_PET_MS));
++}
++
++/*
++ * The setup table disables the charger watchdog, which works when the
++ * bootloader left it off. Some firmware (Lumia 1520 UEFI) leaves it
++ * enabled and the enable does not clear, even after a SEC_ACCESS unlock;
++ * unpetted, it stops charging shortly after boot. Try the unlocked clear,
++ * and if the watchdog is still enabled, pet it for as long as the driver
++ * is bound.
++ */
++static int smbb_chg_wdog_setup(struct smbb_charger *chg)
++{
++	unsigned int before, after, rt;
++	int rc;
++
++	rc = regmap_read(chg->regmap, chg->addr + SMBB_CHG_WDOG_EN, &before);
++	if (rc)
++		return rc;
++
++	if (before & WDOG_EN) {
++		rc = regmap_write(chg->regmap, chg->addr + SMBB_CHG_SEC_ACCESS,
++				  SEC_ACCESS_MAGIC);
++		if (!rc)
++			rc = regmap_write(chg->regmap,
++					  chg->addr + SMBB_CHG_WDOG_EN,
++					  before & ~WDOG_EN);
++		if (rc)
++			return rc;
++	}
++
++	regmap_read(chg->regmap, chg->addr + SMBB_CHG_WDOG_EN, &after);
++	regmap_read(chg->regmap, chg->addr + SMBB_CHG_RT_STS, &rt);
++	dev_info(chg->dev, "charger watchdog: WDOG_EN %#04x -> %#04x, CHG_RT_STS %#04x\n",
++		 before, after, rt);
++
++	if (!(after & WDOG_EN))
++		return 0;
++
++	rc = devm_delayed_work_autocancel(chg->dev, &chg->wdog_work,
++					  smbb_chg_wdog_pet);
++	if (rc)
++		return rc;
++
++	dev_info(chg->dev, "charger watchdog stays enabled: petting it every %d ms\n",
++		 SMBB_WDOG_PET_MS);
++	smbb_chg_wdog_pet(&chg->wdog_work.work);
++
++	return 0;
++}
++
+ static int smbb_charger_probe(struct platform_device *pdev)
+ {
+ 	struct power_supply_config bat_cfg = {};
+@@ -995,6 +1068,10 @@
+ 		}
+ 	}
+ 
++	rc = smbb_chg_wdog_setup(chg);
++	if (rc)
++		return rc;
++
+ 	platform_set_drvdata(pdev, chg);
+ 
+ 	return 0;
