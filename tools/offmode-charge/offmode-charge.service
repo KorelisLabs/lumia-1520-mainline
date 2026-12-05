@@ -1,0 +1,17 @@
+[Unit]
+Description=Off-mode charging when only the charger powered the phone on
+Documentation=file:///usr/local/sbin/offmode-charge
+DefaultDependencies=no
+Wants=sys-kernel-debug.mount
+After=sys-kernel-debug.mount local-fs.target systemd-udev-trigger.service plymouth-start.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/offmode-charge
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=sysinit.target
