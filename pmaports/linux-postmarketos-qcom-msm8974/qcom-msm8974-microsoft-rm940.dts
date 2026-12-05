@@ -281,19 +281,50 @@
 };
 
 /*
- * WCNSS/Pronto is intentionally disabled on RM-940.
+ * WCNSS/Pronto (Wi-Fi + Bluetooth, WCN3680 "iris" RF).
  *
- * The firmware loads and PAS auth-and-reset returns success, but the
- * remote processor never signals ready and qcom-wcnss-pil times out.
- * Allowing wcn36xx to probe after the failed startup has caused full
- * device resets.
- *
- * Keep disabled until the PAS/ready path is further instrumented or
- * an alternative remoteproc startup method is implemented.
- * (Experimental enabled config: branch research/pronto-pas-timeout.)
+ * July's attempt timed out waiting for Pronto's ready interrupt after PAS
+ * auth-and-reset succeeded. It never muxed the 5-wire interface between
+ * Pronto and the iris (gpio36-40), which the Lumia's ACPI power engine
+ * sets before starting RIVA: function 1, pull-down, 6 mA -- the same as
+ * the Fairphone 2's wcnss_pin_a. Supplies as the Fairphone 2; the rails
+ * Windows votes (L6, L11, L12, L19, PM8841 S1/S2, PM8941 S2/S3) are all
+ * always-on here already. The firmware is the stock SSD-encrypted
+ * qcwcnss8974.mbn: TrustZone decrypts it inside PAS, as it does the ADSP's.
  */
 &pronto {
-	status = "disabled";
+	vddmx-supply = <&pm8841_s1>;
+	vddpx-supply = <&pm8941_s3>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&wcnss_pin_a>;
+
+	status = "okay";
+
+	iris {
+		vddxo-supply = <&pm8941_l6>;
+		vddrfa-supply = <&pm8941_l11>;
+		vddpa-supply = <&pm8941_l19>;
+		vdddig-supply = <&pm8941_s3>;
+	};
+
+	smd-edge {
+		qcom,remote-pid = <4>;
+		label = "pronto";
+
+		wcnss {
+			status = "okay";
+		};
+	};
+};
+
+&tlmm {
+	wcnss_pin_a: wcnss-pin-active-state {
+		pins = "gpio36", "gpio37", "gpio38", "gpio39", "gpio40";
+		function = "wlan";
+		drive-strength = <6>;
+		bias-pull-down;
+	};
 };
 
 /*

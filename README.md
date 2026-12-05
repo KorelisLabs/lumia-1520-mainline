@@ -28,8 +28,8 @@ left intact.
 | SMP (4 cores) | ✅ | the WP UEFI parks CPUs 1-3; woken through the Parking Protocol mailboxes (patch 0011), see [docs/msm8974-smp-mapping.md](docs/msm8974-smp-mapping.md) |
 | Display panel PM (DPMS/DSI) | ❌ | no DSI panel driver; simpledrm can't power the panel |
 | Suspend/resume (s2idle) | ✅ | `systemctl suspend` + a wake source; 10/10 clean cycles |
-| Wi-Fi (wcnss) | ❌ blocked | Pronto times out after PAS reports success; see quirks doc |
-| Bluetooth (wcnss) | ❌ blocked | shares the WCNSS remoteproc with Wi-Fi |
+| Wi-Fi (wcnss) | ✅ scans | Pronto + `wcn36xx`, 2.4 and 5 GHz; needs the 5-wire pinmux and the phone's own NV from DPP (`tools/wcnss-from-dpp.sh`); see quirks doc §4 |
+| Bluetooth (wcnss) | ⬜ next | Pronto is up and exposes the BT channels; `btqcomsmd` not tried yet |
 | Audio DSP (ADSP + APR + q6core) | ✅ | DSP boots, `aprbus` up, `qcom-q6core` bound to the DSP service |
 | Audio output (speaker/headset) | ❌ blocked | no WCD9320 codec or msm8974 machine driver exists upstream |
 | Modem / telephony | ⬜ untested | uses the same PAS path, which works; separate firmware/sequence |

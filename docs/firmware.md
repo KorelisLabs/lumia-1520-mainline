@@ -6,12 +6,31 @@ included in this repository** — its redistribution terms are unknown. This
 page documents how to extract it yourself and lists hashes so you can verify
 what you produced.
 
-Note that WCNSS is currently **disabled** on the default branch anyway
-(see [trustzone-quirks.md](trustzone-quirks.md) §4) — Pronto times out after
-the PAS reset call reports success. These instructions exist for anyone
-continuing that investigation on the `research/pronto-pas-timeout` branch.
+WCNSS works since 2026-12-05 (see [trustzone-quirks.md](trustzone-quirks.md)
+§4). It needs two things from the phone itself: the firmware below, and the
+phone's own NV and MAC addresses (next section).
 
-## Where it comes from
+## The NV (calibration) and MAC addresses: the DPP partition
+
+`wcnss_ctrl` uploads `/lib/firmware/wlan/prima/WCNSS_qcom_wlan_nv.bin`
+before `wcn36xx` can start. The Windows image has no such file: Nokia keeps
+it in the FAT `DPP` partition with the rest of the factory data.
+
+| DPP file | Size | What it is |
+|---|---|---|
+| `QCOM/WLAN_CLPC.PROVISION` | 29 816 | the NV, in Prima's `nvEFSTable` format: validity bitmap `0x41c3f`, then `sNvFields` with `wlanNvRevId` 2; carries this phone's closed-loop power calibration |
+| `QCOM/WLAN.PROVISION` | 27 | `01 19`, a count (4), then four 6-byte MACs in forward order |
+| `QCOM/BT.PROVISION` | 8 | `01 06`, then the 6-byte Bluetooth address |
+
+The NV's own MAC field is zero, so `wcn36xx` would use a random address.
+`tools/wcnss-from-dpp.sh` (run on the phone as root) mounts DPP read-only,
+checks both files, installs the NV and writes a systemd `.link` file that
+gives the `wcn36xx` interface its factory MAC. `--dry-run` only checks.
+
+These are per-device (calibration, MAC addresses): never commit them, never
+use another phone's, and never redistribute them.
+
+## The firmware: `qcwcnss8974.mbn`
 
 The stock Windows Phone firmware carries the WCNSS image as
 `qcwcnss8974.mbn` (a Qualcomm MBN / signed ELF). Mainline's `qcom-wcnss-pil`
@@ -21,9 +40,11 @@ standard `pil-squasher`/`mdt` tooling (or a short script over the ELF
 phdrs) produces `wcnss.mdt` + `wcnss.b00`..`wcnss.b09`, which go in
 `/lib/firmware/` on the device.
 
-Source of the MBN on a live device: it is present in the mounted stock
-firmware/OS partitions. Extract it from your own device; do not obtain it
-from third parties.
+Source of the MBN on a live device: `Windows/system32/qcwcnss8974.mbn` in
+the `MainOS` partition (mount it read-only). It is SSD-encrypted (the hash
+segment `b01` ends in SSD metadata); TrustZone decrypts it during PAS, so it
+is used as is. Extract it from your own device; do not obtain it from third
+parties.
 
 ## Verification hashes (SHA-256)
 

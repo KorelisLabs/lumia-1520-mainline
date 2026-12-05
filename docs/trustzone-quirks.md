@@ -118,7 +118,29 @@ irrelevant during bring-up.)
   unused-regulator cleanup otherwise cuts power to the eMMC out from under
   the running system.
 
-## 4. Wi-Fi/BT (WCNSS/Pronto) blocked after PAS reports success
+## 4. Wi-Fi/BT (WCNSS/Pronto): the ready timeout (SOLVED 2026-12-05)
+
+> **Resolved: it was never TrustZone.** The July device tree did not mux the
+> 5-wire interface between Pronto and the WCN3680 (iris): gpio36-40, TLMM
+> function `wlan`, pull-down, 6 mA. The Lumia's ACPI power engine sets exactly
+> that (`TLMMGPIO` 0x24-0x28: func 1, pull-down, drive 6 mA) in the `\_SB.RIVA`
+> P-state before Windows starts Pronto, and the Fairphone 2 does the same with
+> `wcnss_pin_a`. With the pins added, the unchanged stock firmware starts in
+> 0.9 s ("remote processor fb204000.remoteproc is now up", WCNSS 1.5 1.2) and
+> `wcn36xx` comes up (firmware API 1.5.1.2, "WCN v2.0 RadioPhy
+> vIris_TSMC_3.0 with 48MHz XO") and scans both bands.
+>
+> - The firmware is SSD-encrypted like the ADSP's (`wcnss.b01` ends in SSD
+>   metadata, code entropy 8.0); TrustZone decrypts it inside PAS.
+> - The NV (`WCNSS_qcom_wlan_nv.bin`) is this phone's own calibration in the
+>   DPP partition, `QCOM/WLAN_CLPC.PROVISION`; the factory MACs are in
+>   `QCOM/WLAN.PROVISION`. See `tools/wcnss-from-dpp.sh` and
+>   [firmware.md](firmware.md).
+> - The driver asks for vddmx 1.2875 V, outside PM8841 S1's 1.05 V
+>   constraint ("s1: unsupportable voltage range"); the request is ignored
+>   and Pronto runs regardless.
+>
+> The rest of this section is the July investigation, kept as written.
 
 The integrated WCNSS radio (Wi-Fi + Bluetooth) is driven by the Pronto
 remote processor, brought up by `qcom-wcnss-pil`. On the 1520 the firmware
