@@ -1,0 +1,57 @@
+From d98ccfc548102e0167b5b272db37c0181aed4234 Mon Sep 17 00:00:00 2001
+From: Akash P <8993615+AkzXrated@users.noreply.github.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 20/32] clk: qcom: hfpll: fix lock bit polling condition and
+ warn on timeout
+
+The regmap_read_poll_timeout condition was inverted, checking
+!(val & BIT(hd->lock_bit)) which caused the poll loop to terminate
+immediately before the HFPLL locked.
+
+Fix the polling condition to wait until the lock bit is asserted.
+Because callers hold the h->lock spinlock, switch to atomic polling
+(regmap_read_poll_timeout_atomic) and emit a diagnostic WARN_ONCE with
+the PLL name and L_VAL if the PLL fails to lock within the timeout.
+
+Assisted-by: LLM
+Signed-off-by: Akash P <8993615+AkzXrated@users.noreply.github.com>
+---
+ drivers/clk/qcom/clk-hfpll.c | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+index 705352aff..442a7feda 100644
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -76,16 +76,19 @@ static void __clk_hfpll_enable(struct clk_hw *hw)
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_RESET_N, PLL_RESET_N);
+ 
+ 	/* Wait for PLL to lock. */
+-	if (hd->status_reg)
+-		/*
+-		 * Busy wait. Should never timeout, we add a timeout to
+-		 * prevent any sort of stall.
+-		 */
+-		regmap_read_poll_timeout(regmap, hd->status_reg, val,
+-					 !(val & BIT(hd->lock_bit)), 0,
+-					 100 * USEC_PER_MSEC);
+-	else
++	if (hd->status_reg) {
++		if (regmap_read_poll_timeout_atomic(regmap, hd->status_reg, val,
++						    val & BIT(hd->lock_bit),
++						    1, 200)) {
++			u32 l_val = 0;
++
++			regmap_read(regmap, hd->l_reg, &l_val);
++			WARN_ONCE(1, "%s failed to lock in 200 us (L_VAL %u)\n",
++				  clk_hw_get_name(hw), l_val);
++		}
++	} else {
+ 		udelay(60);
++	}
+ 
+ 	/* Enable PLL output. */
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_OUTCTRL, PLL_OUTCTRL);
+-- 
+2.53.0
+

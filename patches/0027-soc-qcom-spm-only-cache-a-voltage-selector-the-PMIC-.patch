@@ -1,0 +1,118 @@
+From 24a65f6d681f9e5c58a19d259348073f2f2b8c19 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Mon, 3 Aug 2026 11:56:18 +0200
+Subject: [PATCH 27/32] soc: qcom: spm: only cache a voltage selector the PMIC
+ confirmed
+
+spm_set_voltage_sel() stored the requested selector in drv->volt_sel -
+the same field get_voltage_sel() reports - before the SAW2/PMIC
+handshake ran, and the timeout path never rolled it back.  That turns
+one failed rail write into a silent, persistent lie:
+
+  1. the write times out; -ETIMEDOUT is propagated and the regulator
+     core rolls the consumer vote back, skipping the ramp delay;
+  2. regulator_set_voltage_triplet() retries the identical request
+     (min == target in the msm8974 OPP tables); the retry looks up
+     old_selector via get_voltage_sel(), sees the poisoned cache match
+     the request, and returns success WITHOUT touching the hardware
+     and WITHOUT any ramp delay;
+  3. dev_pm_opp_set_rate() proceeds to raise the CPU clock against a
+     rail that never moved - on this platform a silent PS_HOLD reset;
+  4. the cache stays wrong for that selector until reboot, so every
+     later request for it is also skipped.
+
+The timeout path is additionally invisible in practice: the error
+print happens under preempt_disable(), so printk defers it, and the
+brownout that follows within the same transition means it is never
+flushed - consistent with these resets never leaving a trace in
+ramoops.
+
+Keep the requested selector in a new volt_sel_req field (the input to
+the cross-CPU set_vdd() callbacks) and commit volt_sel only after the
+PMIC handshake confirms the level, in both the v1.1 and v2.1 writers.
+A failed write now leaves the cache at the last confirmed selector, so
+the regulator core retry performs a real hardware write instead of
+laundering the failure into a false success.
+
+Assisted-by: Claude:claude-fable-5
+(cherry picked from commit c1076b55dd058b3add29346f634917662a58dfef)
+---
+ drivers/soc/qcom/spm.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 75d0d01f4..3802fcc9d 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -100,7 +100,17 @@ struct spm_driver_data {
+ 	void __iomem *reg_base;
+ 	const struct spm_reg_data *reg_data;
+ 	struct device *dev;
++	/*
++	 * volt_sel_req is the selector a set_vdd() call must program;
++	 * volt_sel is the last selector CONFIRMED by the PMIC handshake and
++	 * is what get_voltage_sel() reports.  They must stay separate: if a
++	 * failed write updated volt_sel, the regulator core's retry would
++	 * compare the request against the poisoned cache, skip the hardware
++	 * write AND the ramp delay, and report success - after which the OPP
++	 * core raises the CPU clock against a rail that never moved.
++	 */
+ 	unsigned int volt_sel;
++	unsigned int volt_sel_req;
+ 	int reg_cpu;
+ 	/*
+ 	 * set_vdd() cannot return a value (it is an smp_call_func_t), so it
+@@ -381,7 +391,7 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ {
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+ 
+-	drv->volt_sel = selector;
++	drv->volt_sel_req = selector;
+ 	drv->set_vdd_ret = 0;
+ 
+ 	if (drv->reg_cpu >= 0) {
+@@ -439,7 +449,7 @@ static void smp_set_vdd_v1_1(void *data)
+ 	unsigned int vlevel, volt_sel;
+ 	bool avs_enabled;
+ 
+-	volt_sel = drv->volt_sel;
++	volt_sel = drv->volt_sel_req;
+ 	vlevel = volt_sel | 0x80; /* band */
+ 
+ 	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
+@@ -474,6 +484,7 @@ static void smp_set_vdd_v1_1(void *data)
+ 		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
+ 		goto enable_avs;
+ 	}
++	drv->volt_sel = volt_sel;
+ 
+ 	if (avs_enabled) {
+ 		unsigned int max_avs = volt_sel;
+@@ -528,7 +539,7 @@ static void smp_set_vdd_v2_1_l2(void *data)
+ 	unsigned int vlevel, volt_sel;
+ 	bool avs_enabled;
+ 
+-	volt_sel = drv->volt_sel;
++	volt_sel = drv->volt_sel_req;
+ 	vlevel = volt_sel;
+ 
+ 	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
+@@ -579,6 +590,7 @@ static void smp_set_vdd_v2_1_l2(void *data)
+ 	 * hardware to track the shared Krait rail down to an arbitrary level
+ 	 * with no software involvement.
+ 	 */
++	drv->volt_sel = volt_sel;
+ 	drv->set_vdd_ret = 0;
+ }
+ 
+@@ -654,6 +666,7 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 		dev_err(dev, "Initial uV value out of bounds\n");
+ 		return ret;
+ 	}
++	drv->volt_sel_req = drv->volt_sel;
+ 
+ 	/*
+ 	 * Program initial voltage to hardware so the SAW2 VCTL register
+-- 
+2.53.0
+

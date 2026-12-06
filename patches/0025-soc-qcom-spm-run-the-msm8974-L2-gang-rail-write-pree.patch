@@ -1,0 +1,70 @@
+From 187cca58c9e134d4baa6f3a89e5741a78a974011 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Fri, 31 Jul 2026 23:39:02 +0200
+Subject: [PATCH 25/32] soc: qcom: spm: run the msm8974 L2 gang-rail write
+ preempt-disabled
+
+The Krait cores share one voltage rail driven through the L2/APCS SAW2.
+Changing it is a short RST -> VCTL -> PMIC_STS-poll handshake in
+smp_set_vdd_v2_1_l2().  Because that rail has no associated CPU
+(reg_cpu < 0), spm_set_voltage_sel() runs it directly in the caller's
+context on whatever CPU the cpufreq transition landed on, with
+preemption enabled.  If that CPU is scheduled away - or enters cpuidle
+and runs its own per-core SPM power-collapse sequence - between the RST
+and the end of the PMIC handshake, the SAW state machine on the shared
+rail is torn mid-operation and the SoC silently drops PS_HOLD.  At field
+DVFS rates this is the fork's long-hunted per-transition idle/DVFS reset
+(minutes-to-hours MTBF); a frequency-storm reproduces it in seconds.
+
+The vendor does the register-identical write but wraps it in
+get_cpu()/put_cpu() (arch/arm/mach-msm/spm_devices.c
+msm_spm_smp_set_vdd) and further pins the whole voltage-then-clock
+transition to the target CPU at SCHED_FIFO, so the write can never be
+preempted or the CPU idled mid-handshake.  Disable preemption across the
+L2 set_vdd here to give the same guarantee.  IRQs are left enabled
+deliberately: the vendor's apcs-master path does not disable them, and
+the poll is already the atomic read_poll_timeout_atomic() variant with no
+sleeping, so this is safe under preempt-off.
+
+Register sequence and SAW config were already vendor-faithful; this
+supplies the one missing piece of context.  Isovoltage (no VCTL write)
+was transition-stable, which isolated the write itself as the trigger;
+dynamic SMPS phase/FTS was tried and refuted (harmful, and the vendor's
+use-phase-switching is absent so it never runs), so it is not included.
+
+Assisted-by: Claude:claude-opus-4-8 subagent-source-analysis
+(cherry picked from commit 4c98238ddbd0f164cb55262222a52b2979176f93)
+---
+ drivers/soc/qcom/spm.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 088fea13b..86562f43b 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -380,7 +380,22 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 		return ret ? : drv->set_vdd_ret;
+ 	}
+ 
++	/*
++	 * Run the L2/APCS gang-rail write (RST kick -> VCTL -> PMIC_STS poll)
++	 * with preemption disabled.  This rail has no associated CPU
++	 * (reg_cpu < 0) so set_vdd() executes in the caller's context on an
++	 * arbitrary CPU; if that CPU is scheduled away - or, worse, enters
++	 * cpuidle and runs its own per-core SPM power-collapse sequence -
++	 * between the RST and the completion of the PMIC handshake, the SAW
++	 * state machine on the shared rail is left mid-operation and the SoC
++	 * silently resets (PS_HOLD).  The vendor wraps the identical write in
++	 * get_cpu()/put_cpu() for exactly this reason; preemption-off is the one
++	 * context it guarantees that this driver lacked.  IRQs are deliberately
++	 * left enabled - the vendor's apcs-master path does not disable them.
++	 */
++	preempt_disable();
+ 	drv->reg_data->set_vdd(drv);
++	preempt_enable();
+ 
+ 	/*
+ 	 * Propagate a failed rail write.  Without this the OPP core sees
+-- 
+2.53.0
+

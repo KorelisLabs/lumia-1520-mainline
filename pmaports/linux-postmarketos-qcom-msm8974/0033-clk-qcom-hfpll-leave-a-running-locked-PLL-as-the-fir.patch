@@ -1,0 +1,68 @@
+From 47a50db62d31ba0ee9b28fbecf88ceb7d9ced307 Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Sun, 6 Dec 2026 16:40:13 -0500
+Subject: [PATCH] clk: qcom: hfpll: leave a running, locked PLL as the firmware
+ set it up
+
+clk_hfpll_init() decides whether the PLL is running by comparing the whole
+MODE register with BYPASSNL | RESET_N | OUTCTRL. hfpll_is_enabled() masks
+the register to those three bits first. Boot firmware can leave other MODE
+bits set: on the Nokia Lumia 1520 the UEFI leaves 0x01000007 in every core
+and L2 HFPLL, with all of them locked at 960 MHz. The init callback then
+takes the "not running" path and calls __clk_hfpll_init_once() on PLLs the
+CPUs and the L2 are running from, rewriting USER and seeding L_VAL with
+0x1c (537.6 MHz) with no relock.
+
+Mask MODE the same way as hfpll_is_enabled(). When the PLL is running and
+locked, also mark it initialised: otherwise the first re-enable after a
+rate change runs __clk_hfpll_init_once(), and its l_val seed overwrites the
+L_VAL that clk_hfpll_set_rate() has just written, so that first rate change
+lands on the seed frequency instead of the one asked for.
+---
+ drivers/clk/qcom/clk-hfpll.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+index 442a7feda..b498c7b5b 100644
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -213,8 +213,16 @@ static int clk_hfpll_init(struct clk_hw *hw)
+ 	struct regmap *regmap = h->clkr.regmap;
+ 	u32 mode, status;
+ 
++	/*
++	 * Only the low three bits say whether the PLL is running, as in
++	 * hfpll_is_enabled(). Boot firmware may leave other MODE bits set
++	 * (the Lumia 1520's UEFI leaves 0x01000007), and comparing the whole
++	 * register would then reprogram - and re-seed L_VAL on - a PLL that
++	 * a CPU or the L2 is running from.
++	 */
+ 	regmap_read(regmap, hd->mode_reg, &mode);
+-	if (mode != (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) {
++	if ((mode & (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) !=
++	    (PLL_BYPASSNL | PLL_RESET_N | PLL_OUTCTRL)) {
+ 		__clk_hfpll_init_once(hw);
+ 		return 0;
+ 	}
+@@ -226,9 +234,18 @@ static int clk_hfpll_init(struct clk_hw *hw)
+ 			     __clk_get_name(hw->clk));
+ 			clk_hfpll_disable(hw);
+ 			__clk_hfpll_init_once(hw);
++			return 0;
+ 		}
+ 	}
+ 
++	/*
++	 * Running and locked: the boot firmware configured this PLL. Keep its
++	 * configuration, and do not let the first re-enable after a rate change
++	 * run __clk_hfpll_init_once(), which would overwrite the L_VAL that
++	 * set_rate has just written with the l_val seed.
++	 */
++	h->init_done = true;
++
+ 	return 0;
+ }
+ 
+-- 
+2.53.0
+

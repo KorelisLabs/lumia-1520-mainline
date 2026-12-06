@@ -1,0 +1,86 @@
+From 02211b07c41b3cf86cf59e96d2992acc9a17966b Mon Sep 17 00:00:00 2001
+From: Akash P <8993615+AkzXrated@users.noreply.github.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 22/32] clk: qcom: krait-cc: fix secondary-mux parent order,
+ aux name, and aborts
+
+Fix multiple issues in the Krait clock controller driver:
+1. Secondary mux parent order was inverted relative to sec_mux_map:
+   sec_mux_map maps index 0 -> select 2 (aux) and index 1 -> select 0 (qsb).
+   Reorder sec_mux_list so aux is index 0 and qsb is index 1.
+2. Fix typo in secondary mux aux parent name ("apu_aux" -> "acpu_aux")
+   and call clk_prepare_enable on gpll0_vote so GPLL0 remains active
+   when running at <= 300 MHz.
+3. Handle ABORT_RATE_CHANGE in krait_notifier_cb: if another notifier
+   aborts the transition, restore the previous parent rather than leaving
+   the CPU or L2 mux permanently parked on the safe parent.
+
+Assisted-by: LLM
+Signed-off-by: Akash P <8993615+AkzXrated@users.noreply.github.com>
+---
+ drivers/clk/qcom/krait-cc.c | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index f29d6dd1f..16a5668cd 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -52,11 +52,11 @@ static int krait_notifier_cb(struct notifier_block *nb,
+ 		ret = krait_mux_clk_ops.set_parent(&mux->hw, mux->safe_sel);
+ 		mux->reparent = false;
+ 	/*
+-	 * By the time POST_RATE_CHANGE notifier is called,
+-	 * clk framework itself would have changed the parent for the new rate.
+-	 * Only otherwise, put back to the old parent.
++	 * ABORT_RATE_CHANGE has to be handled the same way: the core sends it
++	 * when any notifier fails PRE, and without restoring the parent here
++	 * the CPU (or the L2) is left on the safe parent permanently.
+ 	 */
+-	} else if (event == POST_RATE_CHANGE) {
++	} else if (event == POST_RATE_CHANGE || event == ABORT_RATE_CHANGE) {
+ 		if (!mux->reparent)
+ 			ret = krait_mux_clk_ops.set_parent(&mux->hw,
+ 							   mux->old_index);
+@@ -145,9 +145,15 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
+ {
+ 	int cpu, ret;
+ 	struct krait_mux_clk *mux;
++	/*
++	 * Parent order must line up with sec_mux_map: the hardware select
++	 * value for the aux source is 2 and for QSB is 0 (the vendor's
++	 * clock-krait-8974 MUX_SRC_LIST is the register-level reference).
++	 * The aux entry (index 0) is filled in below.
++	 */
+ 	static struct clk_parent_data sec_mux_list[2] = {
+-		{ .name = "qsb", .fw_name = "qsb" },
+ 		{},
++		{ .name = "qsb", .fw_name = "qsb" },
+ 	};
+ 	struct clk_init_data init = {
+ 		.parent_data = sec_mux_list,
+@@ -188,10 +194,11 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
+ 			clk = ERR_PTR(-ENOMEM);
+ 			goto err_aux;
+ 		}
+-		sec_mux_list[1].fw_name = parent_name;
+-		sec_mux_list[1].name = parent_name;
++		sec_mux_list[0].fw_name = parent_name;
++		sec_mux_list[0].name = parent_name;
+ 	} else {
+-		sec_mux_list[1].name = "apu_aux";
++		sec_mux_list[0].name = "acpu_aux";
++		sec_mux_list[0].fw_name = "acpu_aux";
+ 	}
+ 
+ 	ret = devm_clk_hw_register(dev, &mux->hw);
+@@ -362,6 +369,7 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 						"gpll0_vote", 0, 1, 2);
+ 		if (IS_ERR(clk))
+ 			return PTR_ERR(clk);
++		clk_prepare_enable(clk);
+ 	}
+ 
+ 	/* Krait configurations have at most 4 CPUs and one L2 */
+-- 
+2.53.0
+

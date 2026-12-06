@@ -1,0 +1,176 @@
+From 708d44611c12b9fc7546f623467626ec2629a406 Mon Sep 17 00:00:00 2001
+From: Akash P <8993615+AkzXrated@users.noreply.github.com>
+Date: Fri, 9 Oct 2026 18:32:00 +0530
+Subject: [PATCH 31/32] ARM: dts: qcom: msm8974: un-pin CX on low OPPs and
+ re-enable cpu-spc with spm_lock
+
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 31 +++++++++---------------
+ drivers/soc/qcom/spm.c                   | 26 +++++++++++---------
+ 2 files changed, 26 insertions(+), 31 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 20ccb4274..1c7b4b51d 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -119,17 +119,11 @@ l2: l2-cache {
+ 
+ 		idle-states {
+ 			/*
+-			 * Deep per-core power-collapse is DISABLED (WFI-only idle)
+-			 * as the interim fix for the DVFS-transition silent PS_HOLD
+-			 * reset: a core running the SPM power-collapse sequence
+-			 * concurrently with an L2 gang-rail voltage write corrupts
+-			 * the shared SAW/rail.  Even with the write made
+-			 * preemption-safe, another core collapsing during the write
+-			 * still triggers it, so free DVFS needs cpu-spc off here.
+-			 * Tradeoff: higher idle power (cores clock-gate at WFI, do
+-			 * not power-collapse).  The power-optimal fix is to
+-			 * coordinate collapse against the gang-rail write instead of
+-			 * disabling it - tracked as the last DVFS item.
++			 * Deep per-core Standalone Power Collapse (SPC) is enabled.
++			 * The L2 gang-rail write primitive in drivers/soc/qcom/spm.c
++			 * is now serialized under spm_lock, preventing concurrent
++			 * SPM state-machine collision between rail voltage writes
++			 * and sibling-core sleep entry/exit.
+ 			 */
+ 			cpu_spc: cpu-spc {
+ 				compatible = "qcom,idle-state-spc",
+@@ -137,7 +131,6 @@ cpu_spc: cpu-spc {
+ 				entry-latency-us = <150>;
+ 				exit-latency-us = <200>;
+ 				min-residency-us = <2000>;
+-				status = "disabled";
+ 			};
+ 		};
+ 	};
+@@ -2656,7 +2649,7 @@ cpu_opp_table: opp-table-cpu {
+ 		 */
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <800000 800000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2709,7 +2702,7 @@ opp-300000000 {
+ 
+ 		opp-422400000 {
+ 			opp-hz = /bits/ 64 <422400000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <820000 820000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2762,7 +2755,7 @@ opp-422400000 {
+ 
+ 		opp-652800000 {
+ 			opp-hz = /bits/ 64 <652800000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <850000 850000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <800000 800000 1275000>;
+@@ -2815,7 +2808,7 @@ opp-652800000 {
+ 
+ 		opp-729600000 {
+ 			opp-hz = /bits/ 64 <729600000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <860000 860000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <810000 810000 1275000>;
+@@ -2868,7 +2861,7 @@ opp-729600000 {
+ 
+ 		opp-883200000 {
+ 			opp-hz = /bits/ 64 <883200000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <880000 880000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <830000 830000 1275000>;
+@@ -2921,7 +2914,7 @@ opp-883200000 {
+ 
+ 		opp-960000000 {
+ 			opp-hz = /bits/ 64 <960000000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <890000 890000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <840000 840000 1275000>;
+@@ -2974,7 +2967,7 @@ opp-960000000 {
+ 
+ 		opp-1036800000 {
+ 			opp-hz = /bits/ 64 <1036800000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <900000 900000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <850000 850000 1275000>;
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index bee43d3c8..ce3847fa2 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -384,24 +384,30 @@ static inline u32 spm_register_read(struct spm_driver_data *drv,
+ 	return readl_relaxed(drv->reg_base + drv->reg_data->reg_offset[reg]);
+ }
+ 
++static DEFINE_RAW_SPINLOCK(spm_lock);
++
+ void spm_set_low_power_mode(struct spm_driver_data *drv,
+ 			    enum pm_sleep_mode mode)
+ {
++	unsigned long flags;
+ 	u32 start_index;
+ 	u32 ctl_val;
+ 
+ 	start_index = drv->reg_data->start_index[mode];
+ 
++	raw_spin_lock_irqsave(&spm_lock, flags);
+ 	ctl_val = spm_register_read(drv, SPM_REG_SPM_CTL);
+ 	ctl_val &= ~(SPM_CTL_INDEX << SPM_CTL_INDEX_SHIFT);
+ 	ctl_val |= start_index << SPM_CTL_INDEX_SHIFT;
+ 	ctl_val |= SPM_CTL_EN;
+ 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
+ }
+ 
+ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+ {
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
++	unsigned long flags;
+ 
+ 	drv->volt_sel_req = selector;
+ 	drv->set_vdd_ret = 0;
+@@ -416,20 +422,16 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 
+ 	/*
+ 	 * Run the L2/APCS gang-rail write (RST kick -> VCTL -> PMIC_STS poll)
+-	 * with preemption disabled.  This rail has no associated CPU
+-	 * (reg_cpu < 0) so set_vdd() executes in the caller's context on an
+-	 * arbitrary CPU; if that CPU is scheduled away - or, worse, enters
+-	 * cpuidle and runs its own per-core SPM power-collapse sequence -
+-	 * between the RST and the completion of the PMIC handshake, the SAW
+-	 * state machine on the shared rail is left mid-operation and the SoC
+-	 * silently resets (PS_HOLD).  The vendor wraps the identical write in
+-	 * get_cpu()/put_cpu() for exactly this reason; preemption-off is the one
+-	 * context it guarantees that this driver lacked.  IRQs are deliberately
+-	 * left enabled - the vendor's apcs-master path does not disable them.
++	 * under spm_lock with interrupts disabled.  This rail has no
++	 * associated CPU (reg_cpu < 0) so set_vdd() executes in the caller's
++	 * context on an arbitrary CPU.  Taking spm_lock serializes this write
++	 * against any sibling core entering or exiting cpuidle power-collapse
++	 * (spm_set_low_power_mode), preventing concurrent SPM state-machine
++	 * corruption on the shared APCS/PMIC bus.
+ 	 */
+-	preempt_disable();
++	raw_spin_lock_irqsave(&spm_lock, flags);
+ 	drv->reg_data->set_vdd(drv);
+-	preempt_enable();
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
+ 
+ 	/*
+ 	 * Propagate a failed rail write.  Without this the OPP core sees
+-- 
+2.53.0
+

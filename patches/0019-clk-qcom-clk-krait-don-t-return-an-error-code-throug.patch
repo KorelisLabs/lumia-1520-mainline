@@ -1,0 +1,64 @@
+From 01c834399c12578f2fc222dd297d849b3ad7f00e Mon Sep 17 00:00:00 2001
+From: Akash P <8993615+AkzXrated@users.noreply.github.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 19/32] clk: qcom: clk-krait: don't return an error code
+ through the u8 parent index
+
+krait_mux_get_parent() returns clk_mux_val_to_index() directly, but
+.get_parent returns u8: when the hardware holds a selector that is not in
+parent_map, -EINVAL becomes 234.
+
+That value does not stay contained. krait_notifier_cb() stores it in
+mux->old_index and hands it back to .set_parent on POST_RATE_CHANGE, where
+clk_mux_index_to_val() indexes parent_map[234] - roughly 930 bytes past a
+two or three entry table - and the result, masked to the mux width, is
+written into a live CPU or L2 clock mux. Since the value written can itself
+be one of the unmapped selectors, one occurrence makes the fault stick.
+
+Unmapped selectors exist today: 1 and 3 for the secondary mux, 3 for the
+primary. Return the safe parent instead and warn once.
+
+Suggested-by: Marc Lainez <marc.lainez@gmail.com>
+Assisted-by: LLM
+Signed-off-by: Akash P <8993615+AkzXrated@users.noreply.github.com>
+---
+ drivers/clk/qcom/clk-krait.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-krait.c b/drivers/clk/qcom/clk-krait.c
+index f5ce403e1..8c197ca16 100644
+--- a/drivers/clk/qcom/clk-krait.c
++++ b/drivers/clk/qcom/clk-krait.c
+@@ -80,13 +80,28 @@ static u8 krait_mux_get_parent(struct clk_hw *hw)
+ {
+ 	struct krait_mux_clk *mux = to_krait_mux_clk(hw);
+ 	u32 sel;
++	int index;
+ 
+ 	sel = krait_get_l2_indirect_reg(mux->offset);
+ 	sel >>= mux->shift;
+ 	sel &= mux->mask;
+ 	mux->en_mask = sel;
+ 
+-	return clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	index = clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	if (index < 0) {
++		/*
++		 * The hardware holds a selector this mux has no mapping for.
++		 * Returning the error through the u8 return type would turn
++		 * -EINVAL into index 234, which callers then feed back to
++		 * .set_parent and into parent_map[] - far out of bounds of a
++		 * two or three entry table. Report the safe parent instead.
++		 */
++		pr_warn_once("%s: unmapped mux selector %u, assuming safe parent\n",
++			     clk_hw_get_name(hw), sel);
++		return mux->safe_sel;
++	}
++
++	return index;
+ }
+ 
+ const struct clk_ops krait_mux_clk_ops = {
+-- 
+2.53.0
+

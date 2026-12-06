@@ -2,7 +2,7 @@ maintainer="Luca Weiss <luca@lucaweiss.eu>"
 _flavor="postmarketos-qcom-msm8974"
 pkgname=linux-$_flavor
 pkgver=6.16.12
-pkgrel=222
+pkgrel=223
 pkgdesc="Mainline Kernel fork for MSM8974 devices"
 arch="armv7"
 _carch="arm"
@@ -53,6 +53,21 @@ source="
 	0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 	0017-power-supply-qcom_smbb-pet-the-charger-watchdog-when-it-cannot-be-disabled.patch
 	0018-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
+	0019-clk-qcom-clk-krait-don-t-return-an-error-code-throug.patch
+	0020-clk-qcom-hfpll-fix-lock-bit-polling-condition-and-wa.patch
+	0021-clk-qcom-hfpll-add-MSM8974-HFPLL-support.patch
+	0022-clk-qcom-krait-cc-fix-secondary-mux-parent-order-aux.patch
+	0023-clk-qcom-krait-cc-program-the-APC-power-gate-sequenc.patch
+	0024-soc-qcom-spm-add-MSM8974-L2-SAW2-gang-rail-voltage-s.patch
+	0025-soc-qcom-spm-run-the-msm8974-L2-gang-rail-write-pree.patch
+	0026-soc-qcom-spm-boot-the-msm8974-gang-rail-SMPS-into-PW.patch
+	0027-soc-qcom-spm-only-cache-a-voltage-selector-the-PMIC-.patch
+	0028-soc-qcom-spm-count-rail-handshake-writes-and-timeout.patch
+	0029-drivers-cpufreq-qcom-cpufreq-nvmem-attach-CX-perform.patch
+	0030-ARM-dts-qcom-msm8974-drive-Krait-gang-rail-via-L2-SA.patch
+	0031-ARM-dts-qcom-msm8974-un-pin-CX-on-low-OPPs-and-re-en.patch
+	0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
+	0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
 "
 builddir="$srcdir/linux-${_tag#v}"
 
@@ -96,9 +111,9 @@ package() {
 
 sha512sums="
 6e67e6c86e36e235bad086ea2984c0885eb2e47264e667aa177df8ed7c29edbb23a866407dc59bdd39cfb95f6677e755a426eff485a93898c01997a6a6fcdd9c  linux-$_tag.tar.gz
-52b24f76142a6d6cb32627541811c842022f0955c6d511956675236228fc22f16360ae25a046609bd0bbf82e97eb2832e9ef983c5d180ce69aac22a1db8633fd  config-postmarketos-qcom-msm8974.armv7
+e25e72c959319899f4f57b2301636ba54afd3303a12cd7907ba37e0d7ccc230b86c546dac9d70d107557a30745b7e140391ea30c1cb03540c845d3f7a6cb66e0  config-postmarketos-qcom-msm8974.armv7
 430aebd81e913c2d4c6696fa6808cdf63e97e68eaf3c8910b7cd2803bd4a55cd875abafab80e29bcbdf95040a931094d1be9ebb7eaf30520e1f5990943d30983  qcom-msm8974-microsoft-common.dtsi
-0df2211ae33eef65807a22aa2280b834d4698e48928351169b6f1b30d634232a615b19130d21efe40375afcd7c6728b3f2a78fb4f46b76730e5d46aaaa08cfd9  qcom-msm8974-microsoft-rm940.dts
+67b249645f3395288e7070a48aeff5df8e47b9829a6f35146241ad7ad61f54f1bc1daa0d7e65f3b1164f433904f46403177f105d1b97234534c909a1c5b85e16  qcom-msm8974-microsoft-rm940.dts
 1030ce3675c354389c3dba784bd2051e2671f99d98bc385056e8aac22d9de68e950c225a033e83683a7a614db42dc432e3ed42e4ce69dc194900e977ff34227b  0001-slimbus-ngd-late-registration-recovery.patch
 ad96107feffcbe19fdcc5223f15dca7410daef7ac630a63837cfdcf5564a45f56e80b09b72a6e6abfe5f4026e2513f16c5d3d83d73c8b05f5016efb00a1101bb  0003-regmap-slimbus-pass-slim_device-as-bus-context.patch
 755536913ebfc033437d657d81795dc40028fc588993ff9d0a04429a889c395b4aa57c6102110a1e2053d277a1ca738558ae6c132c4bbeae1bec648e613c7942  0002-slimbus-wcd9320-codec-core.patch
@@ -116,4 +131,19 @@ cefab415368604055ada375f55572e5ec6b353eddeb68bd63fa57c57ada1176fde13ba310c9af4a5
 159d1a72c7a399f8eb4886bf0d319d81eca00dc6a6e99a700c808ea840d3f51b839d7961c7d35282791153f7d5b9e4e330269901b58ba83042b35d503706b4dc  0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 a1b440cc779a6f123923b876c983cea6b9314c1838deef503c2428e354981656c58576428d361400727aea23be1489b845fb7effc7d281a1bce8aa020dba2f3f  0017-power-supply-qcom_smbb-pet-the-charger-watchdog-when-it-cannot-be-disabled.patch
 c54047ed54c25e7a8841784f93854824ed943978956d305472c172b96fdf86924e50cb621f42953a24f459b11f91e52457f26d71de2f56a994292096d9723de8  0018-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
+15994f02fc440d733407a5fc18c2b934d52e211540b09da25b4eca5fc1b3456d81cff30b51cc6cd166415a9078a294b6258338a024a103593696ab12aed8a2bd  0019-clk-qcom-clk-krait-don-t-return-an-error-code-throug.patch
+4b3f871f2c89fc23566efc1efa21a1c5bc9892e300de5f3a41857016d02a449df405a08731fb1a8b9396d229c194d324516f2223ead4dc85b1eb713e56773d37  0020-clk-qcom-hfpll-fix-lock-bit-polling-condition-and-wa.patch
+f180bdf40c1c7a344395c7571fc36aa3aecf138ba0d849dac2e08f36398ff9ba966dc64d3a1a075ae51bc2e16ea9e63fb7dfa2aa1119684d707a5c54f6c4e012  0021-clk-qcom-hfpll-add-MSM8974-HFPLL-support.patch
+de33d7364f11977dccb6b47c2252a77e1119a759b4aae3de48183ed0ff183aced546bcc6ef4ffc5423ef507a8316a7ddc6505360b34609b6a80db538bc5b3bb9  0022-clk-qcom-krait-cc-fix-secondary-mux-parent-order-aux.patch
+cddd46d28399ee0f4f371be26febc6896f2b597e6c28cd67c8bf4f7c84559d62e9b860fb9cfc69753c7880a5c08916a2aa449dc48a4b7d5f27a5b5c69490adc7  0023-clk-qcom-krait-cc-program-the-APC-power-gate-sequenc.patch
+5dae61be7eab6ef0bbd793f187208d5d8eeada48a5f549b03c5a581fb65311270e075a1f4efcccd334bde6861696099e52107f849f361c87849a8cbd2542fc8f  0024-soc-qcom-spm-add-MSM8974-L2-SAW2-gang-rail-voltage-s.patch
+157012f5f99038841b678694e569b3206d37ac5b8b5ec6b247eb2228b2cf5b32ef56e6c53b985a6e407a40e1b49f924af120ba1d1767a785a4690ae5c9969733  0025-soc-qcom-spm-run-the-msm8974-L2-gang-rail-write-pree.patch
+64621a064c96bcbd9cd30bb273f4791cab0e8c963edf4449daec6c062eebcec4f1d01f63b990edc721af5d9c7d068e291e491b67b2365b45d32d52af44bac39f  0026-soc-qcom-spm-boot-the-msm8974-gang-rail-SMPS-into-PW.patch
+3c023a454543da4782df528b98d60f0c246b1c8117600fa9a2beadf9382966e6fd5f36377e082da04f99f3a2d8be33d53b67f26ebe6db06898c45b994ce79b02  0027-soc-qcom-spm-only-cache-a-voltage-selector-the-PMIC-.patch
+ab5c8d74b78e4b38119454459eb86687580f74eafd6e7314da2394657dcc419f630fbc883b9d1127031e1ea061cc094be724c7c102ff6519d39cb4b5667904c0  0028-soc-qcom-spm-count-rail-handshake-writes-and-timeout.patch
+6bc7feb64ada58c76ef3920642f8bd9c16176da2d20a1e1b5943f95ff7953ad6981029c6b7bec2c270abb411358ae90e706e50b830fc4f8d698c1ab939232eb7  0029-drivers-cpufreq-qcom-cpufreq-nvmem-attach-CX-perform.patch
+6331fd6aa81378b466ed77b337afea4d814c01c76d0a6163256dcf28e80d30f985d2e98bb4afc5a2b49cf65904685f6921960072e03068f6c8014b328ae44dcd  0030-ARM-dts-qcom-msm8974-drive-Krait-gang-rail-via-L2-SA.patch
+717a02953e9ef95ffa083d1565c1417d52832ae3e954f083eee665b2246cdd4a8629999a287600cbd8d0584ea3bfb3ff776d6625514863f27238ec636bd0af49  0031-ARM-dts-qcom-msm8974-un-pin-CX-on-low-OPPs-and-re-en.patch
+7b8be754e414156d40c1a1557b344af2c50f0b9f9e9ea18521abc079923bd461f5ebb6663a5e70d73d8a0a1262a293bf22600f15aaad08b914492faeb87ed04e  0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
+6ee8c6f92bbb829d87402d6233cda697a9cbd0d72943ee31f284ede0989ee92e5b2c5e64938b66a4b23ab2ae7184c06f2d083e32f8384781eafb0a7a579144a1  0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
 "

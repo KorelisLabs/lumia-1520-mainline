@@ -1,0 +1,122 @@
+From 925aaf14173adfa9af6964b389397687d6cbe524 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Sat, 1 Aug 2026 08:37:05 +0200
+Subject: [PATCH 26/32] soc: qcom: spm: boot the msm8974 gang-rail SMPS into
+ PWM/4-phase
+
+The bootloader leaves the buck feeding the shared Krait rail in a
+light-load configuration.  That holds up at idle and under frequency
+transitions, but a sustained multi-core load draws more current than it
+can supply: the SoC-side rail droops and the SoC silently drops PS_HOLD
+while VBAT stays healthy.  Measured on an FP2 with a 35 Hz fsync'd VBAT
+log: an identical pinned 4-core load at 960 MHz died in 30-144 s with
+VBAT flat at 4.19 V, and ran indefinitely (with normal temperature climb)
+after the only change of forcing the SMPS to PWM/4-phase through the SAW
+VCTL ports.
+
+Set that configuration once at probe for the L2/APCS gang-rail SAW: FTS
+mode PWM (port 2, 0x80), then all four phases (port 1, count-1 = 3),
+each write confirmed by the PMIC FSM returning to idle, with the
+vendor's 50 us settles.  The vendor reaches the same state through its
+per-transition phase management; a per-transition port write was
+A/B-tested here and measured worse (3x sooner reset under a transition
+storm), so the static configuration is deliberate.  Cost: PFM idle
+efficiency is lost until phase management is done properly - tracked
+with the deep-idle coordination work.
+
+Assisted-by: Claude:claude-opus-4-8
+(cherry picked from commit 8ecbddae6e91352ba19256c6314cf933438ad93c)
+---
+ drivers/soc/qcom/spm.c | 55 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 55 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 86562f43b..75d0d01f4 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -45,6 +46,16 @@
+ #define SPM_2_1_VCTL_PORT		GENMASK(18, 16)
+ #define SPM_2_1_AVS_CTL_AVS_ENABLED	BIT(0)
+ #define SPM_2_1_PMIC_STS_CURR_VLVL	GENMASK(7, 0)
++#define SPM_2_1_PMIC_STS_STATE		GENMASK(17, 16)
++
++/*
++ * The gang-rail SAW2 also carries the SMPS phase count (VCTL port 1) and
++ * FTS mode (VCTL port 2); the data byte for port 2 selects PFM (0x00) or
++ * PWM (0x80).
++ */
++#define SPM_SAW_PHASE_PORT		1
++#define SPM_SAW_FTS_PORT		2
++#define SPM_FTS_PWM			0x80
+ 
+ enum spm_reg {
+ 	SPM_REG_CFG,
+@@ -481,6 +492,28 @@ static void smp_set_vdd_v1_1(void *data)
+ }
+ 
+ 
++/*
++ * Write one of the L2 SAW2's non-voltage PMIC ports: the SMPS phase count on
++ * port 1, the FTS mode on port 2.  Unlike the voltage port (0) these do not
++ * update PMIC_STS[7:0], so completion is confirmed by waiting for the PMIC FSM
++ * to return to idle (PMIC_STS[17:16] == 0), as the vendor does.  The next
++ * voltage write clears the port field back to 0.
++ */
++static int spm_saw_write_pmic_port(struct spm_driver_data *drv, u32 port,
++				   u32 data)
++{
++	unsigned int vctl, pmic_sts;
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++	vctl &= ~(SPM_2_1_VCTL_VLVL | SPM_2_1_VCTL_PORT);
++	vctl |= FIELD_PREP(SPM_2_1_VCTL_PORT, port) | (data & 0xff);
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	return read_poll_timeout_atomic(spm_register_read, pmic_sts,
++					!(pmic_sts & SPM_2_1_PMIC_STS_STATE),
++					1, 200, false, drv, SPM_REG_PMIC_STS);
++}
++
+ /*
+  * smp_set_vdd_v2_1_l2 - Set voltage via L2/APCS SAW2 (MSM8974 gang supply).
+  *
+@@ -731,6 +764,28 @@ static int spm_dev_probe(struct platform_device *pdev)
+ 	if (drv->reg_data->reg_offset[SPM_REG_SPM_CTL])
+ 		spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
+ 
++	/*
++	 * MSM8974 gang rail: put the SMPS into its heavy-load configuration
++	 * (PWM mode, all four phases) once at boot.  The bootloader leaves the
++	 * buck in a light-load configuration; it holds up under idle and
++	 * frequency transitions, but sustained multi-core load draws more
++	 * current than that configuration can supply and the SoC-side rail
++	 * droops into a silent PS_HOLD reset while VBAT stays healthy
++	 * (measured: identical 4-core load dies in seconds to minutes in the
++	 * boot configuration and runs indefinitely in PWM/4-phase).  The vendor
++	 * reaches the same state through its per-transition phase management;
++	 * setting it statically avoids that machinery (a per-transition port
++	 * write A/B-tested worse here) at the cost of PFM idle efficiency.
++	 */
++	if (drv->reg_data == &spm_reg_8974_8084_l2) {
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_FTS_PORT, SPM_FTS_PWM))
++			dev_warn(&pdev->dev, "failed to set the SMPS to PWM\n");
++		udelay(50);	/* PFM -> PWM exit settle */
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_PHASE_PORT, 3))
++			dev_warn(&pdev->dev, "failed to set 4-phase mode\n");
++		udelay(50);	/* phase-count raise settle */
++	}
++
+ 	if (IS_ENABLED(CONFIG_REGULATOR))
+ 		return spm_register_regulator(&pdev->dev, drv);
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,45 @@
+From e73b85be0ad095bbc4e6baed82f2e0b678fbc942 Mon Sep 17 00:00:00 2001
+From: Akash P <8993615+AkzXrated@users.noreply.github.com>
+Date: Thu, 8 Oct 2026 18:19:54 +0530
+Subject: [PATCH 29/32] drivers/cpufreq: qcom-cpufreq-nvmem: attach CX
+ performance domain for MSM8974
+
+MSM8974 Krait: attach the rpmpd CX corner as the CPU performance
+domain so the cpu OPP table's required-opps votes VDDCX (HFPLL
+digital + L2 logic sit on CX).
+
+Suggested-by: Marc Lainez <marc.lainez@gmail.com>
+Assisted-by: LLM
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/qcom-cpufreq-nvmem.c b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+index 54f811710..543bd59a6 100644
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -404,6 +404,12 @@ static const struct qcom_cpufreq_match_data match_data_krait = {
+ 	.get_version = qcom_cpufreq_krait_name_version,
+ };
+ 
++static const struct qcom_cpufreq_match_data match_data_msm8974 = {
++	.get_version = qcom_cpufreq_krait_name_version,
++	.pd_names = (const char *[]) { "cx" },
++	.num_pd_names = 1,
++};
++
+ static const struct qcom_cpufreq_match_data match_data_msm8909 = {
+ 	.get_version = qcom_cpufreq_simple_get_version,
+ 	.pd_names = (const char *[]) { "perf" },
+@@ -596,7 +602,7 @@ static const struct of_device_id qcom_cpufreq_match_list[] __initconst __maybe_u
+ 	{ .compatible = "qcom,ipq8074", .data = &match_data_ipq8074 },
+ 	{ .compatible = "qcom,apq8064", .data = &match_data_krait },
+ 	{ .compatible = "qcom,ipq9574", .data = &match_data_kryo },
+-	{ .compatible = "qcom,msm8974", .data = &match_data_krait },
++	{ .compatible = "qcom,msm8974", .data = &match_data_msm8974 },
+ 	{ .compatible = "qcom,msm8960", .data = &match_data_krait },
+ 	{},
+ };
+-- 
+2.53.0
+
