@@ -53,8 +53,9 @@
 &blsp1_i2c3 { status = "okay"; };
 &blsp1_i2c6 { status = "okay"; };
 &blsp2_i2c2 { status = "okay"; };
-&blsp2_i2c5 { status = "okay"; };
 &blsp2_i2c6 { status = "okay"; };
+/* blsp2_i2c5 (f9967000) stays disabled: nothing answers on it, and its pins
+ * (TLMM 83/84) are the camera flash LED's control lines -- see the torch. */
 
 /* Touchscreen -- wiring extracted from the stock WP ACPI DSDT (PLAT
  * partition, Device TSC1 "NOKIA_TOUCH"):
@@ -462,6 +463,55 @@
  */
 &pm8941_vib {
 	status = "okay";
+};
+
+/*
+ * Rear LED torch. The ACPI tables give the flash device (QCOM0705,
+ * \_SB.CAMS.FLSH) only two TLMM lines, 83 and 84, with no I2C or PMIC
+ * resource, so the LED driver IC is pin-controlled.
+ *
+ * Measured on hardware via the battery-voltage dip:
+ *   - 84 high lights the LED at torch level (~12-15 mV dip, roughly
+ *     80-100 mA), steady for 5 s with no timeout;
+ *   - 83 alone does nothing, and in no order or timing with 84 did it give
+ *     a full flash.
+ * So 84 is exposed as a plain torch LED. 83 is parked as a GPIO driven low
+ * until the flash mode is understood (with the camera work).
+ */
+#include <dt-bindings/leds/common.h>
+
+/ {
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&torch_default>;
+		pinctrl-names = "default";
+
+		led-torch {
+			function = LED_FUNCTION_TORCH;
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&tlmm 84 GPIO_ACTIVE_HIGH>;
+			default-state = "off";
+		};
+	};
+};
+
+&tlmm {
+	torch_default: torch-default-state {
+		torch-pins {
+			pins = "gpio84";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		flash-pins {
+			pins = "gpio83";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
 };
 
 /*
