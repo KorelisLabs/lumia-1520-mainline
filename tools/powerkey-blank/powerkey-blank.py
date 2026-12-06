@@ -17,14 +17,18 @@ back off (seen as a flicker). Instead the state is tracked here: what
 matters is whether the screen was on when the key went down. Key-downs on
 the other keys (volume) also wake the console, so they mark the screen on.
 
-When a Wayland compositor is running it does nothing, so it never fights
-the desktop over the panel. Runs as root (writes /sys/class/graphics/fb0/blank).
+When a Wayland compositor is running, or any program has switched the
+active VT to graphics mode (a compositor or a full-screen EGLFS/KMS app that
+owns the display), it does nothing: the fbdev blank would not reach the
+panel then, and that program handles the key itself. Runs as root (writes
+/sys/class/graphics/fb0/blank, reads the VT mode).
 
 Install:
   install -m 755 powerkey-blank.py /usr/local/sbin/powerkey-blank
   install -m 644 powerkey-blank.service /etc/systemd/system/
   systemctl enable --now powerkey-blank
 """
+import fcntl
 import glob
 import os
 import select
@@ -39,6 +43,7 @@ EV_KEY, KEY_POWER = 0x01, 116
 FB_BLANK_UNBLANK, FB_BLANK_POWERDOWN = 0, 4
 SHORT_PRESS_S = 1.0
 COMPOSITORS = {"phoc", "phosh", "gnome-shell", "kwin_wayland", "sway", "weston", "labwc", "cage"}
+KDGETMODE, KD_GRAPHICS = 0x4B3B, 0x01
 
 # struct input_event: two longs (time) + u16 type + u16 code + s32 value
 EVENT = struct.Struct("llHHi")
@@ -57,7 +62,25 @@ def input_devices():
     return out
 
 
+def vt_in_graphics_mode():
+    """True if the active VT is in KD_GRAPHICS (someone else owns the display)."""
+    try:
+        fd = os.open("/dev/tty0", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return False
+    try:
+        mode = bytearray(4)
+        fcntl.ioctl(fd, KDGETMODE, mode)
+        return struct.unpack("i", mode)[0] == KD_GRAPHICS
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def compositor_running():
+    if vt_in_graphics_mode():
+        return True
     for comm in glob.glob("/proc/[0-9]*/comm"):
         try:
             with open(comm) as f:
