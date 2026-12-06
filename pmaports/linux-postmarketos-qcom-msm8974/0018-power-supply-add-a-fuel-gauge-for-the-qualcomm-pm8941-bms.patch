@@ -1,0 +1,527 @@
+From: Korelis Labs <info@korelislabs.com>
+Subject: [PATCH] power: supply: add a fuel gauge for the Qualcomm PM8941 BMS
+
+The PM8941 BMS1 peripheral (type 0x0d, subtype 0x01) integrates the
+voltage across the battery sense resistor into a 36-bit coulomb counter.
+Mainline has no driver for it; MSM8974 phones report charger status
+through qcom_smbb but no state of charge.
+
+This driver reads the counter (freezing the output registers around the
+read, as qpnp-bms does) and the battery voltage from the VADC, calibrated
+against the VADC's 625 mV / 1.25 V references. It does not program the
+BMS state machine and refuses to bind if the bootloader left it off.
+
+State of charge is coulomb counting from an anchor: the OCV estimated at
+probe (V + I * R_batt, looked up in the monitored-battery OCV table),
+100 % when the charger reports done or the current tapers below the
+termination current at the maximum voltage, and the OCV estimate again
+when the battery runs low on its own, so 0 % comes before the cutout.
+
+CC scaling is from Qualcomm's qpnp-bms driver (msm-3.10, GPL-2.0).
+Tested on the Nokia Lumia 1520 (10 mOhm shunt).
+
+--- a/drivers/power/supply/Kconfig	2026-12-05 15:29:50.908261094 -0500
++++ b/drivers/power/supply/Kconfig	2026-12-05 15:29:50.921198964 -0500
+@@ -708,6 +708,19 @@
+ 	  To compile this driver as module, choose M here: the
+ 	  module will be called pm8916_bms_vm.
+ 
++config BATTERY_QCOM_PM8941_BMS
++	tristate "Qualcomm PM8941 BMS fuel gauge"
++	depends on MFD_SPMI_PMIC || COMPILE_TEST
++	depends on IIO
++	help
++	  Say Y to add support for the coulomb-counting battery monitoring
++	  system (BMS1) of the Qualcomm PM8941 PMIC, as used with MSM8974.
++	  It reports the state of charge, battery current and voltage.
++	  The bootloader must have enabled the BMS.
++
++	  To compile this driver as module, choose M here: the
++	  module will be called qcom_pm8941_bms.
++
+ config CHARGER_PM8916_LBC
+ 	tristate "Qualcomm PM8916 Linear Battery Charger support"
+ 	depends on MFD_SPMI_PMIC || COMPILE_TEST
+--- a/drivers/power/supply/Makefile	2026-12-05 15:29:50.905943241 -0500
++++ b/drivers/power/supply/Makefile	2026-12-05 15:29:50.921336485 -0500
+@@ -91,6 +91,7 @@
+ obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
+ obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
++obj-$(CONFIG_BATTERY_QCOM_PM8941_BMS)	+= qcom_pm8941_bms.o
+ obj-$(CONFIG_CHARGER_PM8916_LBC)	+= pm8916_lbc.o
+ obj-$(CONFIG_CHARGER_BQ2415X)	+= bq2415x_charger.o
+ obj-$(CONFIG_CHARGER_BQ24190)	+= bq24190_charger.o
+--- a/drivers/power/supply/qcom_pm8941_bms.c	1969-12-31 19:00:00.000000000 -0500
++++ b/drivers/power/supply/qcom_pm8941_bms.c	1969-12-31 19:00:00.000000000 -0500
+@@ -0,0 +1,470 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm PM8941 BMS (battery monitoring system) fuel gauge
++ *
++ * The PM8941 BMS1 peripheral integrates the voltage across the battery sense
++ * resistor into a 36-bit coulomb counter (CC). This driver does not program
++ * the BMS state machine: it relies on the bootloader having enabled it (it
++ * refuses to bind otherwise) and only ever freezes the output registers
++ * around a read.
++ *
++ * State of charge is coulomb counting from an anchor:
++ *  - at probe, from the open-circuit voltage estimated as the loaded battery
++ *    voltage plus I * R_batt, looked up in the battery's OCV table;
++ *  - 100 % whenever the charger reports charge done, or charges at the
++ *    maximum voltage with less than the termination current;
++ *  - re-anchored from the OCV estimate when the battery runs low and the
++ *    two disagree, so the gauge reaches 0 % before the hardware cuts out.
++ *
++ * CC scaling follows Qualcomm's qpnp-bms driver (msm-3.10, GPL-2.0).
++ */
++
++#include <linux/devm-helpers.h>
++#include <linux/iio/consumer.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/timekeeping.h>
++#include <linux/workqueue.h>
++
++#define BMS_PERPH_TYPE			0x04
++#define BMS_TYPE_SUBTYPE		0x010d	/* type 0x0d, subtype 0x01 (LE read) */
++#define BMS_EN_CTL			0x46
++#define  BMS_EN				BIT(7)
++#define BMS_CC_DATA_CTL			0x42
++#define  BMS_HOLD_OREG_DATA		BIT(0)
++#define BMS_CC_DATA0			0x8a	/* 5 bytes, signed 36-bit */
++
++/* qpnp-bms: CC_READING_RESOLUTION_N/D, CC_READING_TICKS, SLEEP_CLK_HZ */
++#define CC_RES_N			542535LL
++#define CC_RES_D			100000LL
++#define CC_TICKS			56LL
++#define SLEEP_CLK_HZ			32764LL
++
++#define VBAT_REF_LO_UV			625000
++#define VBAT_REF_HI_UV			1250000
++#define VBAT_PRESCALE			3
++
++#define BMS_POLL_MS			10000
++#define BMS_LOW_SOC			5	/* re-anchor from OCV at or below */
++#define BMS_DEFAULT_RBATT_UOHM		150000
++#define BMS_DEFAULT_TERM_UA		100000
++#define BMS_FULL_SAMPLES		3
++
++struct pm8941_bms {
++	struct device *dev;
++	struct regmap *regmap;
++	u32 base;
++	u32 rsense_uohm;
++
++	struct iio_channel *vbat, *ref_lo, *ref_hi;
++	struct power_supply *psy;
++	struct power_supply *charger;	/* optional: smbb-bif, for charge status */
++	struct power_supply_battery_info *info;
++	struct delayed_work work;
++
++	struct mutex lock;		/* protects everything below */
++	bool anchored;
++	bool have_ibat;
++	s64 cc_raw_last;		/* last raw 36-bit reading, sign-extended */
++	s64 cc_uah;			/* accumulated since probe, + = discharge */
++	s64 anchor_cc_uah;
++	s64 anchor_remaining_uah;
++	ktime_t last_sample;
++	int vbat_uv;
++	int ibat_ua;			/* + = discharge */
++	int capacity;
++	int status;
++	int full_count;
++};
++
++static s64 sign_extend_36(u64 v)
++{
++	return sign_extend64(v & GENMASK_ULL(35, 0), 35);
++}
++
++static int bms_read_cc_raw(struct pm8941_bms *bms, s64 *raw)
++{
++	u8 buf[5];
++	u64 v = 0;
++	int ret, ret2, i;
++
++	ret = regmap_set_bits(bms->regmap, bms->base + BMS_CC_DATA_CTL,
++			      BMS_HOLD_OREG_DATA);
++	if (ret)
++		return ret;
++	ret = regmap_bulk_read(bms->regmap, bms->base + BMS_CC_DATA0, buf, sizeof(buf));
++	ret2 = regmap_clear_bits(bms->regmap, bms->base + BMS_CC_DATA_CTL,
++				 BMS_HOLD_OREG_DATA);
++	if (ret)
++		return ret;
++	if (ret2)
++		return ret2;
++
++	for (i = sizeof(buf) - 1; i >= 0; i--)
++		v = (v << 8) | buf[i];
++	*raw = sign_extend_36(v);
++	return 0;
++}
++
++/* CC counts to micro-amp-hours, + = discharge */
++static s64 bms_cc_to_uah(struct pm8941_bms *bms, s64 counts)
++{
++	s64 uv = div_s64(counts * CC_RES_N, CC_RES_D);
++	s64 pvh = div_s64(uv * CC_TICKS * 100000, SLEEP_CLK_HZ * 3600) * 10;
++
++	return div_s64(pvh, bms->rsense_uohm);
++}
++
++/* Battery voltage from the VADC, two-point calibrated against its references */
++static int bms_read_vbat(struct pm8941_bms *bms, int *uv)
++{
++	int raw, lo, hi, ret;
++
++	ret = iio_read_channel_raw(bms->vbat, &raw);
++	if (ret < 0)
++		return ret;
++	ret = iio_read_channel_raw(bms->ref_lo, &lo);
++	if (ret < 0)
++		return ret;
++	ret = iio_read_channel_raw(bms->ref_hi, &hi);
++	if (ret < 0)
++		return ret;
++	if (hi <= lo)
++		return -ERANGE;
++
++	*uv = VBAT_PRESCALE * (VBAT_REF_LO_UV +
++		div_s64((s64)(raw - lo) * (VBAT_REF_HI_UV - VBAT_REF_LO_UV), hi - lo));
++	return 0;
++}
++
++static int bms_full_uah(struct pm8941_bms *bms)
++{
++	return bms->info->charge_full_design_uah;
++}
++
++static int bms_ocv_soc(struct pm8941_bms *bms)
++{
++	struct power_supply_battery_info *info = bms->info;
++	int rbatt = info->factory_internal_resistance_uohm > 0 ?
++		    info->factory_internal_resistance_uohm : BMS_DEFAULT_RBATT_UOHM;
++	int ocv = bms->vbat_uv + (int)div_s64((s64)bms->ibat_ua * rbatt, 1000000);
++	int soc = power_supply_batinfo_ocv2cap(info, ocv, 25);
++
++	return soc < 0 ? soc : clamp(soc, 0, 100);
++}
++
++static void bms_anchor(struct pm8941_bms *bms, int soc, const char *why)
++{
++	bms->anchor_cc_uah = bms->cc_uah;
++	bms->anchor_remaining_uah = div_s64((s64)bms_full_uah(bms) * soc, 100);
++	if (!bms->anchored || soc == 100 || soc == 0)
++		dev_info(bms->dev, "anchored at %d %% (%s), vbat %d mV, ibat %d mA\n",
++			 soc, why, bms->vbat_uv / 1000, bms->ibat_ua / 1000);
++	bms->anchored = true;
++}
++
++static int bms_charger_status(struct pm8941_bms *bms)
++{
++	union power_supply_propval val;
++
++	if (!bms->charger ||
++	    power_supply_get_property(bms->charger, POWER_SUPPLY_PROP_STATUS, &val))
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++	return val.intval;
++}
++
++static void bms_update(struct pm8941_bms *bms)
++{
++	struct power_supply_battery_info *info = bms->info;
++	int term_ua = info->charge_term_current_ua > 0 ?
++		      info->charge_term_current_ua : BMS_DEFAULT_TERM_UA;
++	int vmax = info->constant_charge_voltage_max_uv;
++	s64 raw, remaining;
++	ktime_t now = ktime_get_boottime();
++	int chg, soc_v, soc, old_cap, old_status, vbat;
++	bool supplied;
++
++	if (bms_read_cc_raw(bms, &raw) || bms_read_vbat(bms, &vbat)) {
++		dev_warn_ratelimited(bms->dev, "BMS/VADC read failed\n");
++		return;
++	}
++
++	mutex_lock(&bms->lock);
++	old_cap = bms->capacity;
++	old_status = bms->status;
++	bms->vbat_uv = vbat;
++
++	if (bms->last_sample) {
++		s64 d_uah = bms_cc_to_uah(bms, sign_extend_36(raw - bms->cc_raw_last));
++		s64 dt_us = ktime_us_delta(now, bms->last_sample);
++
++		bms->cc_uah += d_uah;
++		if (dt_us > 0) {
++			bms->ibat_ua = div64_s64(d_uah * 3600LL * 1000000LL, dt_us);
++			bms->have_ibat = true;
++		}
++	}
++	bms->cc_raw_last = raw;
++	bms->last_sample = now;
++
++	chg = bms_charger_status(bms);
++	supplied = chg == POWER_SUPPLY_STATUS_CHARGING || chg == POWER_SUPPLY_STATUS_FULL ||
++		   chg == POWER_SUPPLY_STATUS_NOT_CHARGING ||
++		   power_supply_am_i_supplied(bms->psy) > 0;
++
++	/* need one CC interval for the current before the first OCV anchor */
++	if (!bms->anchored) {
++		if (!bms->have_ibat)
++			goto out;
++		soc_v = bms_ocv_soc(bms);
++		if (soc_v < 0)
++			goto out;
++		bms_anchor(bms, soc_v, "OCV estimate at probe");
++	}
++
++	/* full: charger says done, or CV at max voltage with taper below term */
++	if (chg == POWER_SUPPLY_STATUS_FULL ||
++	    (chg == POWER_SUPPLY_STATUS_CHARGING && vmax > 0 &&
++	     bms->vbat_uv >= vmax - 50000 && -bms->ibat_ua < term_ua &&
++	     bms->ibat_ua <= 0)) {
++		if (++bms->full_count >= BMS_FULL_SAMPLES && bms->capacity != 100)
++			bms_anchor(bms, 100, chg == POWER_SUPPLY_STATUS_FULL ?
++				   "charger reports done" : "charge current tapered");
++	} else {
++		bms->full_count = 0;
++	}
++
++	remaining = bms->anchor_remaining_uah - (bms->cc_uah - bms->anchor_cc_uah);
++	remaining = clamp_t(s64, remaining, 0, bms_full_uah(bms));
++	soc = div64_s64(remaining * 100 + bms_full_uah(bms) / 2, bms_full_uah(bms));
++
++	/* on battery and low: trust the voltage, so 0 % comes before the cutout */
++	if (!supplied) {
++		soc_v = bms_ocv_soc(bms);
++		if (soc_v >= 0 && soc_v <= BMS_LOW_SOC && soc > soc_v + 2) {
++			bms_anchor(bms, soc_v, "low battery, OCV estimate");
++			soc = soc_v;
++		}
++		if (info->voltage_min_design_uv > 0 &&
++		    bms->vbat_uv < info->voltage_min_design_uv && soc > 0) {
++			bms_anchor(bms, 0, "below minimum design voltage");
++			soc = 0;
++		}
++	}
++
++	/* never claim full while charge is still going in */
++	if (soc == 100 && bms->capacity != 100 && chg == POWER_SUPPLY_STATUS_CHARGING &&
++	    bms->full_count < BMS_FULL_SAMPLES)
++		soc = 99;
++
++	bms->capacity = soc;
++	if (chg != POWER_SUPPLY_STATUS_UNKNOWN)
++		bms->status = (chg == POWER_SUPPLY_STATUS_CHARGING && soc == 100) ?
++			      POWER_SUPPLY_STATUS_FULL : chg;
++	else
++		bms->status = supplied ? POWER_SUPPLY_STATUS_CHARGING :
++					 POWER_SUPPLY_STATUS_DISCHARGING;
++out:
++	mutex_unlock(&bms->lock);
++
++	if (old_cap != bms->capacity || old_status != bms->status)
++		power_supply_changed(bms->psy);
++}
++
++static void bms_work(struct work_struct *work)
++{
++	struct pm8941_bms *bms = container_of(work, struct pm8941_bms, work.work);
++
++	bms_update(bms);
++	schedule_delayed_work(&bms->work, msecs_to_jiffies(BMS_POLL_MS));
++}
++
++static int bms_get_property(struct power_supply *psy, enum power_supply_property psp,
++			    union power_supply_propval *val)
++{
++	struct pm8941_bms *bms = power_supply_get_drvdata(psy);
++	int ret = 0;
++
++	mutex_lock(&bms->lock);
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = bms->status;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = bms->info->technology;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		val->intval = bms->vbat_uv;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		/* battery-info fields the DT leaves out read back as -EINVAL */
++		val->intval = psp == POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN ?
++			      bms->info->voltage_min_design_uv :
++			      bms->info->voltage_max_design_uv;
++		if (val->intval < 0)
++			ret = -ENODATA;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		/* power-supply ABI: negative while discharging */
++		val->intval = -bms->ibat_ua;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		if (!bms->anchored)
++			ret = -ENODATA;
++		else
++			val->intval = bms->capacity;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		if (!bms->anchored)
++			ret = -ENODATA;
++		else
++			val->intval = clamp_t(s64, bms->anchor_remaining_uah -
++					      (bms->cc_uah - bms->anchor_cc_uah),
++					      0, bms_full_uah(bms));
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = bms_full_uah(bms);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		/* coulombs since probe, + = into the battery (ABI) */
++		val->intval = -bms->cc_uah;
++		break;
++	default:
++		ret = -EINVAL;
++	}
++	mutex_unlock(&bms->lock);
++	return ret;
++}
++
++static const enum power_supply_property bms_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_CHARGE_NOW,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++};
++
++static const struct power_supply_desc bms_desc = {
++	.name = "pm8941-bms",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = bms_props,
++	.num_properties = ARRAY_SIZE(bms_props),
++	.get_property = bms_get_property,
++};
++
++static int pm8941_bms_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct power_supply_config cfg = {};
++	struct pm8941_bms *bms;
++	u8 id[2];
++	unsigned int en;
++	int ret;
++
++	bms = devm_kzalloc(dev, sizeof(*bms), GFP_KERNEL);
++	if (!bms)
++		return -ENOMEM;
++	bms->dev = dev;
++	bms->status = POWER_SUPPLY_STATUS_UNKNOWN;
++	ret = devm_mutex_init(dev, &bms->lock);
++	if (ret)
++		return ret;
++
++	bms->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!bms->regmap)
++		return -ENODEV;
++	ret = device_property_read_u32(dev, "reg", &bms->base);
++	if (ret)
++		return ret;
++	ret = device_property_read_u32(dev, "shunt-resistor-micro-ohms", &bms->rsense_uohm);
++	if (ret || !bms->rsense_uohm)
++		return dev_err_probe(dev, -EINVAL, "shunt-resistor-micro-ohms missing\n");
++
++	ret = regmap_bulk_read(bms->regmap, bms->base + BMS_PERPH_TYPE, id, sizeof(id));
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read the peripheral type\n");
++	if ((id[0] | id[1] << 8) != BMS_TYPE_SUBTYPE)
++		return dev_err_probe(dev, -ENODEV, "unexpected type/subtype %02x/%02x\n",
++				     id[0], id[1]);
++	ret = regmap_read(bms->regmap, bms->base + BMS_EN_CTL, &en);
++	if (ret)
++		return ret;
++	if (!(en & BMS_EN))
++		return dev_err_probe(dev, -ENODEV, "BMS not enabled by the bootloader\n");
++
++	bms->vbat = devm_iio_channel_get(dev, "vbat");
++	if (IS_ERR(bms->vbat))
++		return dev_err_probe(dev, PTR_ERR(bms->vbat), "no vbat channel\n");
++	bms->ref_lo = devm_iio_channel_get(dev, "ref-625mv");
++	if (IS_ERR(bms->ref_lo))
++		return dev_err_probe(dev, PTR_ERR(bms->ref_lo), "no ref-625mv channel\n");
++	bms->ref_hi = devm_iio_channel_get(dev, "ref-1250mv");
++	if (IS_ERR(bms->ref_hi))
++		return dev_err_probe(dev, PTR_ERR(bms->ref_hi), "no ref-1250mv channel\n");
++
++	if (device_property_present(dev, "power-supplies")) {
++		bms->charger = devm_power_supply_get_by_phandle(dev, "power-supplies");
++		if (IS_ERR(bms->charger))
++			return dev_err_probe(dev, PTR_ERR(bms->charger), "charger lookup\n");
++		if (!bms->charger)
++			return -EPROBE_DEFER;
++	}
++
++	cfg.drv_data = bms;
++	cfg.fwnode = dev_fwnode(dev);
++	bms->psy = devm_power_supply_register(dev, &bms_desc, &cfg);
++	if (IS_ERR(bms->psy))
++		return dev_err_probe(dev, PTR_ERR(bms->psy), "cannot register\n");
++
++	ret = power_supply_get_battery_info(bms->psy, &bms->info);
++	if (ret)
++		return dev_err_probe(dev, ret, "no monitored-battery\n");
++	if (bms->info->charge_full_design_uah <= 0 || !bms->info->ocv_table_size[0])
++		return dev_err_probe(dev, -EINVAL,
++				     "battery needs charge-full-design and an OCV table\n");
++
++	ret = devm_delayed_work_autocancel(dev, &bms->work, bms_work);
++	if (ret)
++		return ret;
++	schedule_delayed_work(&bms->work, 0);
++
++	dev_info(dev, "PM8941 BMS, shunt %u uOhm, %d mAh\n", bms->rsense_uohm,
++		 bms->info->charge_full_design_uah / 1000);
++	return 0;
++}
++
++static const struct of_device_id pm8941_bms_of_match[] = {
++	{ .compatible = "qcom,pm8941-bms" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pm8941_bms_of_match);
++
++static struct platform_driver pm8941_bms_driver = {
++	.probe = pm8941_bms_probe,
++	.driver = {
++		.name = "qcom-pm8941-bms",
++		.of_match_table = pm8941_bms_of_match,
++	},
++};
++module_platform_driver(pm8941_bms_driver);
++
++MODULE_DESCRIPTION("Qualcomm PM8941 BMS fuel gauge");
++MODULE_LICENSE("GPL");

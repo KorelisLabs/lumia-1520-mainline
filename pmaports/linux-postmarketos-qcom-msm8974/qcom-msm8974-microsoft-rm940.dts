@@ -400,6 +400,71 @@
 };
 
 /*
+ * Fuel gauge: the PM8941 BMS1 coulomb counter (patch 0018). The firmware
+ * leaves it enabled; the driver only reads it. The shunt is 10 mOhm (the
+ * IADC's external resistor, and the Windows BMS configuration agrees).
+ */
+&pm8941_0 {
+	bms@4000 {
+		compatible = "qcom,pm8941-bms";
+		reg = <0x4000>;
+		shunt-resistor-micro-ohms = <10000>;
+		io-channels = <&pm8941_vadc VADC_VBAT_SNS>,
+			      <&pm8941_vadc VADC_REF_625MV>,
+			      <&pm8941_vadc VADC_REF_1250MV>;
+		io-channel-names = "vbat", "ref-625mv", "ref-1250mv";
+		monitored-battery = <&battery>;
+		power-supplies = <&smbb>;
+	};
+};
+
+/ {
+	/*
+	 * Nokia BV-4BW. "Full" is what the charger above makes of it (4.15 V),
+	 * not the cell's rating, so capacity and the OCV table describe that.
+	 *
+	 * Measured on this phone's own pack (2026-12-05/06, tools/bms-log): a
+	 * charge to the 4.15 V taper, then an idle screen-off discharge at
+	 * ~200 mA (die 26-35 C) on the BMS coulomb counter until VBAT fell to
+	 * 3.45 V under load. That delivered 2286 mAh in 11.3 h; the label's
+	 * 3400 mAh assumes a higher charge voltage and a new cell.
+	 *
+	 * The table is OCV = VBAT + I * 150 mOhm, the resistance taken from the
+	 * 30 mV step at unplug (~190 mA). The load hardly varied, so the
+	 * resistance is not known any better than that.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <2286000>;
+		voltage-min-design-microvolt = <3450000>;
+		constant-charge-voltage-max-microvolt = <4150000>;
+		charge-term-current-microamp = <100000>;
+		factory-internal-resistance-micro-ohms = <150000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4107000 100>, <4065000 95>, <4031000 90>,
+				       <3996000 85>, <3961000 80>, <3922000 75>,
+				       <3891000 70>, <3865000 65>, <3844000 60>,
+				       <3825000 55>, <3807000 50>, <3791000 45>,
+				       <3775000 40>, <3758000 35>, <3739000 30>,
+				       <3722000 25>, <3707000 20>, <3681000 15>,
+				       <3659000 10>, <3634000 5>, <3619000 4>,
+				       <3593000 3>, <3560000 2>, <3520000 1>,
+				       <3479000 0>;
+	};
+};
+
+/*
+ * Vibration motor -- the PM8941 VIB peripheral (SID 1, 0xc000), the one the
+ * ACPI tables name NOKIA_VIBRA_PMIC. Driven by pm8xxx-vibrator as a
+ * force-feedback rumble input device ("pm8xxx_vib_ffmemless").
+ * Tested on hardware: an FF_RUMBLE effect runs the motor.
+ */
+&pm8941_vib {
+	status = "okay";
+};
+
+/*
  * Backlight -- PM8941 WLED (WLED3, 3 strings). This drives the 1520's IPS
  * LCD backlight: brightness 0 = backlight OFF (verified: physical panel
  * tracks brightness, 30 off/on cycles clean, ~24mV VBAT rise when off).

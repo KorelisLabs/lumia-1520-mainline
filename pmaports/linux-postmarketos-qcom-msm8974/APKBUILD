@@ -2,7 +2,7 @@ maintainer="Luca Weiss <luca@lucaweiss.eu>"
 _flavor="postmarketos-qcom-msm8974"
 pkgname=linux-$_flavor
 pkgver=6.16.12
-pkgrel=219
+pkgrel=221
 pkgdesc="Mainline Kernel fork for MSM8974 devices"
 arch="armv7"
 _carch="arm"
@@ -52,6 +52,7 @@ source="
 	0015-iommu-qcom_iommu-backport-msm8974-gpu-iommu.patch
 	0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 	0017-power-supply-qcom_smbb-pet-the-charger-watchdog-when-it-cannot-be-disabled.patch
+	0018-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
 "
 builddir="$srcdir/linux-${_tag#v}"
 
@@ -95,9 +96,9 @@ package() {
 
 sha512sums="
 6e67e6c86e36e235bad086ea2984c0885eb2e47264e667aa177df8ed7c29edbb23a866407dc59bdd39cfb95f6677e755a426eff485a93898c01997a6a6fcdd9c  linux-$_tag.tar.gz
-be2b0949a5abe70d8cfd7c1d741426890db912d3870a282589cee982c980b449df630a23ef9eeaeb9eb23e8c3674c693917da9cba40c5b2484b4c4b459420497  config-postmarketos-qcom-msm8974.armv7
+52b24f76142a6d6cb32627541811c842022f0955c6d511956675236228fc22f16360ae25a046609bd0bbf82e97eb2832e9ef983c5d180ce69aac22a1db8633fd  config-postmarketos-qcom-msm8974.armv7
 430aebd81e913c2d4c6696fa6808cdf63e97e68eaf3c8910b7cd2803bd4a55cd875abafab80e29bcbdf95040a931094d1be9ebb7eaf30520e1f5990943d30983  qcom-msm8974-microsoft-common.dtsi
-3fed3fa733a27c14e1317003de5c5c06bf9310a1d50a5ad5752b8ef4ac40a2380874a9257b01249193baba474832f948cf571b1ab80314d38ff62812d30b3fb1  qcom-msm8974-microsoft-rm940.dts
+91c1910211880568165c5ea5e2316917d4e3c5b64bb805a41dab00dd28b5d98ade2c06dc0d1657b2379a6569d1fcd071544e12fa2df8c051d6b14f275ffdb0f7  qcom-msm8974-microsoft-rm940.dts
 1030ce3675c354389c3dba784bd2051e2671f99d98bc385056e8aac22d9de68e950c225a033e83683a7a614db42dc432e3ed42e4ce69dc194900e977ff34227b  0001-slimbus-ngd-late-registration-recovery.patch
 ad96107feffcbe19fdcc5223f15dca7410daef7ac630a63837cfdcf5564a45f56e80b09b72a6e6abfe5f4026e2513f16c5d3d83d73c8b05f5016efb00a1101bb  0003-regmap-slimbus-pass-slim_device-as-bus-context.patch
 755536913ebfc033437d657d81795dc40028fc588993ff9d0a04429a889c395b4aa57c6102110a1e2053d277a1ca738558ae6c132c4bbeae1bec648e613c7942  0002-slimbus-wcd9320-codec-core.patch
@@ -114,4 +115,5 @@ f5bcd0328906230fc6af72ce2b1e6f713ff978bbc2146871b3cfb2f0ed63f9ca74e889899039e7d6
 cefab415368604055ada375f55572e5ec6b353eddeb68bd63fa57c57ada1176fde13ba310c9af4a5d4a9a59edfbadf5cbef028bf68c409c672f9198440440cd4  0015-iommu-qcom_iommu-backport-msm8974-gpu-iommu.patch
 159d1a72c7a399f8eb4886bf0d319d81eca00dc6a6e99a700c808ea840d3f51b839d7961c7d35282791153f7d5b9e4e330269901b58ba83042b35d503706b4dc  0016-iommu-qcom_iommu-do-not-read-a-suspended-instance-from-the-fault-handler.patch
 a1b440cc779a6f123923b876c983cea6b9314c1838deef503c2428e354981656c58576428d361400727aea23be1489b845fb7effc7d281a1bce8aa020dba2f3f  0017-power-supply-qcom_smbb-pet-the-charger-watchdog-when-it-cannot-be-disabled.patch
+c54047ed54c25e7a8841784f93854824ed943978956d305472c172b96fdf86924e50cb621f42953a24f459b11f91e52457f26d71de2f56a994292096d9723de8  0018-power-supply-add-a-fuel-gauge-for-the-qualcomm-pm8941-bms.patch
 "
