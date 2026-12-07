@@ -1,0 +1,126 @@
+From f620929f2dd699b9d4d57af5f3315b070749a5a9 Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Sun, 6 Dec 2026 18:27:50 -0500
+Subject: [PATCH] soc: qcom: spm: start the MSM8974 gang rail at the boot
+ setpoint
+
+The L2 SAW2 regulator programs init_uV (1.1 V) into the PMIC when it
+registers. That voltage then holds until cpufreq first sets one, which
+can be long after boot when the clock and cpufreq drivers are modules,
+and nothing says 1.1 V is right for a given part: it is above the top
+vendor voltage of several speed bins.
+
+The boot firmware has already set the rail up for the clocks it left
+running. On the Nokia Lumia 1520 that is selector 0xb7 (915 mV), with
+every core and the L2 at 960 MHz. Read PMIC_STS in probe before anything
+is written to the SAW, and start the regulator at that selector when the
+PMIC FSM was idle and the selector is in range; otherwise fall back to
+init_uV as before. The selector is still written back through VCTL, which
+leaves VCTL on the voltage port after the probe-time PMIC port writes.
+---
+ drivers/soc/qcom/spm.c | 64 ++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 55 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index ce3847fa2..bda2cd250 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -129,6 +129,11 @@ struct spm_driver_data {
+ 	 * records the outcome here for spm_set_voltage_sel() to propagate.
+ 	 */
+ 	int set_vdd_ret;
++	/*
++	 * The gang rail's PMIC_STS as the boot firmware left it, read before
++	 * probe writes anything to the SAW.
++	 */
++	u32 boot_pmic_sts;
+ };
+ 
+ static const u16 spm_reg_offset_v4_1[SPM_REG_NR] = {
+@@ -648,6 +653,40 @@ static int spm_get_cpu(struct device *dev)
+ 	return -EOPNOTSUPP;
+ }
+ 
++/*
++ * Start the MSM8974 gang rail at the setpoint the boot firmware left in the
++ * PMIC instead of at init_uV.  The CPUs and the L2 are running at the
++ * firmware's clocks on that voltage when this probes, so it is known to be
++ * enough for them; init_uV is not known to be either enough or wanted, and
++ * it stays in force until cpufreq first sets a voltage, which can be long
++ * after boot when the cpufreq drivers are modules.  On the Nokia Lumia 1520
++ * the firmware leaves selector 0xb7 (915 mV) with every core at 960 MHz,
++ * while init_uV would hold the rail at 1.1 V.
++ *
++ * Fall back to init_uV if the PMIC FSM was not idle when it was read or the
++ * selector is outside the regulator's range.
++ */
++static bool spm_adopt_boot_selector(struct spm_driver_data *drv)
++{
++	const struct linear_range *range = drv->reg_data->range;
++	u32 sts = drv->boot_pmic_sts;
++	unsigned int sel, uV;
++
++	if (drv->reg_data->set_vdd != smp_set_vdd_v2_1_l2)
++		return false;
++	if (sts & SPM_2_1_PMIC_STS_STATE)
++		return false;
++
++	sel = FIELD_GET(SPM_2_1_PMIC_STS_CURR_VLVL, sts);
++	if (linear_range_get_value(range, sel, &uV))
++		return false;
++
++	drv->volt_sel = sel;
++	dev_info(drv->dev, "gang rail starts at the boot setpoint: %u uV (selector %#x)\n",
++		 uV, sel);
++	return true;
++}
++
+ static int spm_register_regulator(struct device *dev, struct spm_driver_data *drv)
+ {
+ 	struct regulator_config config = {
+@@ -692,19 +731,22 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 				    &spm_stats_fops);
+ 	}
+ 
+-	ret = linear_range_get_selector_high(drv->reg_data->range,
+-					     drv->reg_data->init_uV,
+-					     &drv->volt_sel,
+-					     &found);
+-	if (ret) {
+-		dev_err(dev, "Initial uV value out of bounds\n");
+-		return ret;
++	if (!spm_adopt_boot_selector(drv)) {
++		ret = linear_range_get_selector_high(drv->reg_data->range,
++						     drv->reg_data->init_uV,
++						     &drv->volt_sel,
++						     &found);
++		if (ret) {
++			dev_err(dev, "Initial uV value out of bounds\n");
++			return ret;
++		}
+ 	}
+ 	drv->volt_sel_req = drv->volt_sel;
+ 
+ 	/*
+-	 * Program initial voltage to hardware so the SAW2 VCTL register
+-	 * matches the value we report via get_voltage_sel.
++	 * Program the selector to hardware so the SAW2 VCTL register matches
++	 * the value we report via get_voltage_sel (the PMIC port writes in
++	 * probe leave port data in VCTL).
+ 	 */
+ 	if (drv->reg_data->set_vdd) {
+ 		if (drv->reg_cpu >= 0)
+@@ -779,6 +821,10 @@ static int spm_dev_probe(struct platform_device *pdev)
+ 	drv->dev = &pdev->dev;
+ 	platform_set_drvdata(pdev, drv);
+ 
++	/* Read the gang rail's boot setpoint before anything is written. */
++	if (drv->reg_data->set_vdd == smp_set_vdd_v2_1_l2)
++		drv->boot_pmic_sts = spm_register_read(drv, SPM_REG_PMIC_STS);
++
+ 	/* Write the SPM sequences first.. */
+ 	addr = drv->reg_base + drv->reg_data->reg_offset[SPM_REG_SEQ_ENTRY];
+ 	__iowrite32_copy(addr, drv->reg_data->seq,
+-- 
+2.53.0
+

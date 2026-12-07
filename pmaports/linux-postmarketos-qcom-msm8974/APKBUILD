@@ -2,7 +2,7 @@ maintainer="Luca Weiss <luca@lucaweiss.eu>"
 _flavor="postmarketos-qcom-msm8974"
 pkgname=linux-$_flavor
 pkgver=6.16.12
-pkgrel=223
+pkgrel=224
 pkgdesc="Mainline Kernel fork for MSM8974 devices"
 arch="armv7"
 _carch="arm"
@@ -68,6 +68,7 @@ source="
 	0031-ARM-dts-qcom-msm8974-un-pin-CX-on-low-OPPs-and-re-en.patch
 	0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
 	0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
+	0034-soc-qcom-spm-start-the-MSM8974-gang-rail-at-the-boot.patch
 "
 builddir="$srcdir/linux-${_tag#v}"
 
@@ -146,4 +147,5 @@ ab5c8d74b78e4b38119454459eb86687580f74eafd6e7314da2394657dcc419f630fbc883b9d1127
 717a02953e9ef95ffa083d1565c1417d52832ae3e954f083eee665b2246cdd4a8629999a287600cbd8d0584ea3bfb3ff776d6625514863f27238ec636bd0af49  0031-ARM-dts-qcom-msm8974-un-pin-CX-on-low-OPPs-and-re-en.patch
 7b8be754e414156d40c1a1557b344af2c50f0b9f9e9ea18521abc079923bd461f5ebb6663a5e70d73d8a0a1262a293bf22600f15aaad08b914492faeb87ed04e  0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
 6ee8c6f92bbb829d87402d6233cda697a9cbd0d72943ee31f284ede0989ee92e5b2c5e64938b66a4b23ab2ae7184c06f2d083e32f8384781eafb0a7a579144a1  0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
+f5203a37e3aad1f470b45e371e3a8f33a47b75ef5797f668dab4eae9bce61b456a00bb4e2b4533410c657ffc4bc02f20c3aa3703178b372691201fca1159a9a8  0034-soc-qcom-spm-start-the-MSM8974-gang-rail-at-the-boot.patch
 "
