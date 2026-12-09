@@ -1,0 +1,40 @@
+From 2e5f508bf58f4810c994570242cfce124258e2af Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Tue, 8 Dec 2026 16:34:08 -0500
+Subject: [PATCH 36/37] clk: qcom: clk-krait: don't round a rate through a
+ missing parent
+
+krait_div2_determine_rate() passes clk_hw_get_parent() straight to
+clk_hw_round_rate(). When the divider is an orphan, because its HFPLL
+has not been registered yet, that parent is NULL and the kernel oopses
+inside the clock framework with the prepare lock held, which then hangs
+every later clock operation in the system.
+
+Return -EINVAL for an orphaned divider instead, so the mux above it
+skips it as a candidate parent.
+---
+ drivers/clk/qcom/clk-krait.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-krait.c b/drivers/clk/qcom/clk-krait.c
+index 8c197ca16..85883242f 100644
+--- a/drivers/clk/qcom/clk-krait.c
++++ b/drivers/clk/qcom/clk-krait.c
+@@ -114,7 +114,13 @@ EXPORT_SYMBOL_GPL(krait_mux_clk_ops);
+ /* The divider can divide by 2, 4, 6 and 8. But we only really need div-2. */
+ static int krait_div2_determine_rate(struct clk_hw *hw, struct clk_rate_request *req)
+ {
+-	req->best_parent_rate = clk_hw_round_rate(clk_hw_get_parent(hw), req->rate * 2);
++	struct clk_hw *parent = clk_hw_get_parent(hw);
++
++	/* An orphaned divider (its HFPLL not registered yet) has no rate to offer. */
++	if (!parent)
++		return -EINVAL;
++
++	req->best_parent_rate = clk_hw_round_rate(parent, req->rate * 2);
+ 	req->rate = DIV_ROUND_UP(req->best_parent_rate, 2);
+ 	return 0;
+ }
+-- 
+2.53.0
+

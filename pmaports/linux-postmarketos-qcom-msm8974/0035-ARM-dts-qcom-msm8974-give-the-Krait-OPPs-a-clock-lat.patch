@@ -1,0 +1,153 @@
+From 0b268423068f6f77646dbdf2817ca497eebdfb47 Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Mon, 7 Dec 2026 19:14:12 -0500
+Subject: [PATCH] ARM: dts: qcom: msm8974: give the Krait OPPs a clock latency
+
+The CPU OPP table has no clock-latency-ns, so cpufreq-dt reports the
+transition latency as CPUFREQ_ETERNAL and the governors derive their
+update interval from it: schedutil's rate_limit_us and ondemand's
+sampling_rate both come out at 6442450 us. schedutil then re-evaluates
+the frequency once every 6.4 s, so a short burst of work leaves a core
+at the top OPP (and the shared rail at its top voltage) for up to 6.4 s,
+and a core that has just gone busy stays at the bottom OPP as long.
+
+On the Nokia Lumia 1520 (speed bin 2), idle with the screen off spent
+73 % of the time with the rail at 1025 mV; with the interval set to
+450 us at runtime, 77 % was at the bottom voltage (775 mV), mean rail
+voltage fell from 978 to 817 mV, and a single-thread benchmark ran
+36 % faster.
+
+Use 200 us per OPP, the value the other qcom-cpufreq-nvmem OPP tables
+(msm8996, ipq40xx/ipq50xx/ipq60xx/ipq95xx) use; the OPP core adds the
+rail's ramp time on top.
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 5dc555a88..e04bf91e7 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2649,6 +2649,7 @@ cpu_opp_table: opp-table-cpu {
+ 		 */
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <800000 800000 1275000>;
+@@ -2703,6 +2704,7 @@ opp-300000000 {
+ 
+ 		opp-422400000 {
+ 			opp-hz = /bits/ 64 <422400000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <820000 820000 1275000>;
+@@ -2757,6 +2759,7 @@ opp-422400000 {
+ 
+ 		opp-652800000 {
+ 			opp-hz = /bits/ 64 <652800000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <850000 850000 1275000>;
+@@ -2811,6 +2814,7 @@ opp-652800000 {
+ 
+ 		opp-729600000 {
+ 			opp-hz = /bits/ 64 <729600000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <860000 860000 1275000>;
+@@ -2865,6 +2869,7 @@ opp-729600000 {
+ 
+ 		opp-883200000 {
+ 			opp-hz = /bits/ 64 <883200000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <880000 880000 1275000>;
+@@ -2919,6 +2924,7 @@ opp-883200000 {
+ 
+ 		opp-960000000 {
+ 			opp-hz = /bits/ 64 <960000000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <890000 890000 1275000>;
+@@ -2973,6 +2979,7 @@ opp-960000000 {
+ 
+ 		opp-1036800000 {
+ 			opp-hz = /bits/ 64 <1036800000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <900000 900000 1275000>;
+@@ -3027,6 +3034,7 @@ opp-1036800000 {
+ 
+ 		opp-1190400000 {
+ 			opp-hz = /bits/ 64 <1190400000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <920000 920000 1275000>;
+@@ -3081,6 +3089,7 @@ opp-1190400000 {
+ 
+ 		opp-1267200000 {
+ 			opp-hz = /bits/ 64 <1267200000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <930000 930000 1275000>;
+@@ -3135,6 +3144,7 @@ opp-1267200000 {
+ 
+ 		opp-1497600000 {
+ 			opp-hz = /bits/ 64 <1497600000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <970000 970000 1275000>;
+@@ -3189,6 +3199,7 @@ opp-1497600000 {
+ 
+ 		opp-1574400000 {
+ 			opp-hz = /bits/ 64 <1574400000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <985000 985000 1275000>;
+@@ -3243,6 +3254,7 @@ opp-1574400000 {
+ 
+ 		opp-1728000000 {
+ 			opp-hz = /bits/ 64 <1728000000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <1015000 1015000 1275000>;
+@@ -3297,6 +3309,7 @@ opp-1728000000 {
+ 
+ 		opp-1958400000 {
+ 			opp-hz = /bits/ 64 <1958400000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <1060000 1060000 1275000>;
+@@ -3358,6 +3371,7 @@ opp-1958400000 {
+ 		 */
+ 		opp-2150400000 {
+ 			opp-hz = /bits/ 64 <2150400000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0x4>;
+ 			opp-microvolt = <1120000 1120000 1275000>;
+@@ -3366,6 +3380,7 @@ opp-2150400000 {
+ 
+ 		opp-2265600000 {
+ 			opp-hz = /bits/ 64 <2265600000>;
++			clock-latency-ns = <200000>;
+ 			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xb>;
+ 			opp-microvolt = <1120000 1120000 1275000>;
+-- 
+2.53.0
+

@@ -1,0 +1,91 @@
+From aa68e97bbca9ed0a328875aeb53ba0c109aa5f9c Mon Sep 17 00:00:00 2001
+From: KorelisLabs <info@korelislabs.com>
+Date: Tue, 8 Dec 2026 16:34:08 -0500
+Subject: [PATCH 37/37] clk: qcom: krait-cc: wait for the HFPLLs before
+ registering the muxes
+
+krait-cc probe registers muxes whose main parents are the HFPLLs and
+then sets the CPU and L2 rates through them. fw_devlink normally holds
+krait-cc back until the HFPLL provider is bound, but it stops enforcing
+that dependency after deferred_probe_timeout. When both drivers are
+modules loaded by udev from the root filesystem, krait-cc can then probe
+first, find the HFPLL dividers orphaned, and oops on the L2 rate change
+(MSM8974, Lumia 1520: two consecutive boots hung this way).
+
+Look up each HFPLL named in the device tree first and defer the probe
+until its provider exists. Clocks the DT does not name are skipped, so
+older bindings behave as before.
+---
+ drivers/clk/qcom/krait-cc.c | 42 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index a84f157e2..490981659 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -10,6 +10,7 @@
+ #include <linux/io.h>
+ #include <linux/of.h>
+ #include <linux/clk.h>
++#include <linux/cpumask.h>
+ #include <linux/clk-provider.h>
+ #include <linux/slab.h>
+ 
+@@ -427,6 +428,42 @@ static void krait_apc_hw_init(struct device *dev)
+ 		 version);
+ }
+ 
++/*
++ * The HFPLLs parent every mux registered here, and probe ends by setting
++ * rates through them. If their provider is not registered yet, the HFPLL
++ * dividers are orphans and that rate setting walks into a missing parent
++ * while holding the clock framework's prepare lock. fw_devlink normally
++ * orders the two drivers, but it stops enforcing the "clocks" dependency
++ * once deferred_probe_timeout has passed, so when both are modules loaded
++ * by udev krait-cc can win the race. Wait for the HFPLLs explicitly.
++ */
++static int krait_cc_wait_for_hfplls(struct device *dev)
++{
++	struct clk *clk;
++	char name[16];
++	int cpu;
++
++	for (cpu = -1; cpu < (int)nr_cpu_ids; cpu++) {
++		if (cpu < 0)
++			strscpy(name, "hfpll_l2", sizeof(name));
++		else if (cpu_possible(cpu))
++			snprintf(name, sizeof(name), "hfpll%d", cpu);
++		else
++			continue;
++
++		clk = clk_get(dev, name);
++		if (IS_ERR(clk)) {
++			if (PTR_ERR(clk) == -EPROBE_DEFER)
++				return dev_err_probe(dev, -EPROBE_DEFER,
++						     "waiting for %s\n", name);
++			continue;	/* not named in DT: older bindings */
++		}
++		clk_put(clk);
++	}
++
++	return 0;
++}
++
+ static int krait_cc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -435,6 +472,11 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 	struct clk_hw *mux, *l2_pri_mux;
+ 	struct clk *clk, **clks;
+ 	bool unique_aux = !!device_get_match_data(dev);
++	int ret;
++
++	ret = krait_cc_wait_for_hfplls(dev);
++	if (ret)
++		return ret;
+ 
+ 	if (!unique_aux)	/* msm8974 family (krait-cc-v2) */
+ 		krait_apc_hw_init(dev);
+-- 
+2.53.0
+

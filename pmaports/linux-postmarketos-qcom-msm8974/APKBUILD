@@ -2,7 +2,7 @@ maintainer="Luca Weiss <luca@lucaweiss.eu>"
 _flavor="postmarketos-qcom-msm8974"
 pkgname=linux-$_flavor
 pkgver=6.16.12
-pkgrel=224
+pkgrel=225
 pkgdesc="Mainline Kernel fork for MSM8974 devices"
 arch="armv7"
 _carch="arm"
@@ -69,6 +69,9 @@ source="
 	0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
 	0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
 	0034-soc-qcom-spm-start-the-MSM8974-gang-rail-at-the-boot.patch
+	0035-ARM-dts-qcom-msm8974-give-the-Krait-OPPs-a-clock-lat.patch
+	0036-clk-qcom-clk-krait-don-t-round-a-rate-through-a-miss.patch
+	0037-clk-qcom-krait-cc-wait-for-the-HFPLLs-before-registe.patch
 "
 builddir="$srcdir/linux-${_tag#v}"
 
@@ -148,4 +151,7 @@ ab5c8d74b78e4b38119454459eb86687580f74eafd6e7314da2394657dcc419f630fbc883b9d1127
 7b8be754e414156d40c1a1557b344af2c50f0b9f9e9ea18521abc079923bd461f5ebb6663a5e70d73d8a0a1262a293bf22600f15aaad08b914492faeb87ed04e  0032-ARM-dts-qcom-msm8974-add-speed-bin-2-PVS-3-voltages-.patch
 6ee8c6f92bbb829d87402d6233cda697a9cbd0d72943ee31f284ede0989ee92e5b2c5e64938b66a4b23ab2ae7184c06f2d083e32f8384781eafb0a7a579144a1  0033-clk-qcom-hfpll-leave-a-running-locked-PLL-as-the-fir.patch
 f5203a37e3aad1f470b45e371e3a8f33a47b75ef5797f668dab4eae9bce61b456a00bb4e2b4533410c657ffc4bc02f20c3aa3703178b372691201fca1159a9a8  0034-soc-qcom-spm-start-the-MSM8974-gang-rail-at-the-boot.patch
+76ce5486067959092c8edd6f5268325682c72316bf162f260083ff3b0724b9dfa2a0e432901e160974283a32aa13ca3624816e47d53419b7b8d1d854c5427372  0035-ARM-dts-qcom-msm8974-give-the-Krait-OPPs-a-clock-lat.patch
+7c4901ea34e10e2fec9c1238d282b1b6de6a0bd845e7c35d7cb3b22ad80a0b153da6dfc47a065226d13142c66b5ba7106e8b341571fef4cad27c121d0e338ce5  0036-clk-qcom-clk-krait-don-t-round-a-rate-through-a-miss.patch
+38503484f00dc9aa5f511c2bf92dca54b547551f761e910d10ea64c0234ff60dbeee8e5733d9f49522c38dd46ad2d04af96410d4b0b94b239a43e5c8ae941528  0037-clk-qcom-krait-cc-wait-for-the-HFPLLs-before-registe.patch
 "
